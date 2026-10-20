@@ -1,12 +1,18 @@
 from datetime import date, datetime, timezone
 from enum import Enum
 
-from sqlalchemy import JSON, CheckConstraint, Column, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def tz_datetime(nullable: bool = False) -> Column:
+    """A timezone-aware timestamp (timestamptz on Postgres). SQLite returns these naive;
+    `auth.tokens.as_utc` puts the zone back before comparing."""
+    return Column(DateTime(timezone=True), nullable=nullable)
 
 
 class ReadingProgress(str, Enum):
@@ -25,18 +31,46 @@ class JobStatus(str, Enum):
 
 
 class User(SQLModel, table=True):
-    __table_args__ = (UniqueConstraint("oauth_provider", "oauth_id"),)
+    """A person. How they sign in lives in UserIdentity, so one person can use
+    Google today and Apple tomorrow and still be one account."""
 
     id: int | None = Field(default=None, primary_key=True)
-    first_name: str
-    last_name: str
     email: str = Field(unique=True, index=True)
-    # Null for users who only sign in with OAuth.
-    password_hash: str | None = None
-    # e.g. "google". Both are null for users who signed up with a password.
-    oauth_provider: str | None = None
-    oauth_id: str | None = None
+    # True once a provider has asserted the address belongs to this person.
+    email_verified: bool = False
+    first_name: str | None = None
+    last_name: str | None = None
+    avatar_url: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class UserIdentity(SQLModel, table=True):
+    """One way of signing in ("google", "apple"). Keyed on the provider's stable
+    subject id, never on email: emails change and get recycled."""
+
+    __table_args__ = (UniqueConstraint("provider", "provider_user_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    provider: str
+    provider_user_id: str
+    # The address the provider reported at link time, for support and auditing.
+    provider_email: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class RefreshToken(SQLModel, table=True):
+    """One row per refresh token we have issued, stored as a hash. Tokens rotate on
+    every use; revoked rows are kept so a replayed token can be detected."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    token_hash: str = Field(unique=True, index=True)
+    expires_at: datetime = Field(sa_column=tz_datetime())
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+    revoked_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+    # e.g. "iPhone 15" or "web", so a user can see and end their sessions later.
+    device_label: str | None = None
 
 
 class UserRole(SQLModel, table=True):

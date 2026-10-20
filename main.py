@@ -6,26 +6,36 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlmodel import Session
 
+from auth.middleware import RequireAuthMiddleware
+from auth.routes import router as auth_router
 from books import save_book, search
 from database import create_db_and_tables, get_session
 from open_library import cover_url
+from settings import settings
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    if not settings.auth_secret:
+        raise RuntimeError("AUTH_SECRET is not set; see backend/.env.example")
     create_db_and_tables()
     yield
 
 
 app = FastAPI(lifespan=lifespan)
 
-# The Expo web dev server runs on a different port than this API.
+# Middleware runs outermost-last-added: CORS must wrap the auth check so browsers get
+# CORS headers on 401s and preflights never need a token.
+app.add_middleware(RequireAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:8081"],
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_origins=settings.cors_origins,
+    allow_origin_regex=settings.cors_origin_regex,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+app.include_router(auth_router)
 
 
 class BookOut(BaseModel):
@@ -55,6 +65,11 @@ def to_book_out(doc: dict) -> BookOut:
 @app.get("/")
 def read_root():
     return {"Hello": "World"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
 
 
 @app.get("/items/{item_id}")

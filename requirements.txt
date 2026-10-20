@@ -2,3 +2,6 @@ fastapi[standard]
 sqlmodel
 httpx
 python-dotenv
+PyJWT[crypto]
+psycopg[binary]
+alembic
