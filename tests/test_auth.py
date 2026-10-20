@@ -126,8 +126,9 @@ def test_apple_name_is_kept_from_the_first_sign_in(anon_client, session, apple, 
     assert session.exec(select(User)).one().first_name == "Nora"
 
 
-def test_provider_sign_in_fails_cleanly_when_not_configured(anon_client):
-    # No GOOGLE_CLIENT_IDS in the test environment, so verification must refuse.
+def test_provider_sign_in_fails_cleanly_when_not_configured(anon_client, monkeypatch):
+    # With no client IDs configured, verification must refuse rather than guess an audience.
+    monkeypatch.setattr(settings_module.settings, "google_client_ids", [])
     response = sign_in_google(anon_client)
 
     assert response.status_code == 503
@@ -209,3 +210,17 @@ def test_other_origins_are_not_allowed(anon_client, origin):
     response = preflight(anon_client, origin)
 
     assert "access-control-allow-origin" not in response.headers
+
+
+# --- settings ---------------------------------------------------------------------
+
+def test_google_client_ids_fall_back_to_the_apps_expo_variables(monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLIENT_IDS", raising=False)
+    monkeypatch.setenv("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "web.apps.googleusercontent.com")
+    monkeypatch.setenv("EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID", "")
+    monkeypatch.setenv("EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID", "android.apps.googleusercontent.com")
+
+    assert settings_module.Settings().google_client_ids == ["web.apps.googleusercontent.com", "android.apps.googleusercontent.com"]
+
+    monkeypatch.setenv("GOOGLE_CLIENT_IDS", "explicit.apps.googleusercontent.com")
+    assert settings_module.Settings().google_client_ids == ["explicit.apps.googleusercontent.com"]

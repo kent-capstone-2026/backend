@@ -19,6 +19,16 @@ def _csv(name: str) -> list[str]:
     return [item.strip() for item in os.environ.get(name, "").split(",") if item.strip()]
 
 
+def _google_client_ids() -> list[str]:
+    """GOOGLE_CLIENT_IDS (comma separated), or else the app's own EXPO_PUBLIC_GOOGLE_*_CLIENT_ID
+    variables, so one env file copied from the frontend works for the API too."""
+    explicit = _csv("GOOGLE_CLIENT_IDS")
+    if explicit:
+        return explicit
+    names = ("EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID", "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID", "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID")
+    return [v.strip() for v in (os.environ.get(n, "") for n in names) if v.strip()]
+
+
 def _flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
@@ -31,7 +41,7 @@ class Settings:
     access_token_minutes: int = int(os.environ.get("ACCESS_TOKEN_MINUTES", "15"))
     refresh_token_days: int = int(os.environ.get("REFRESH_TOKEN_DAYS", "30"))
     # OAuth client IDs that may appear as the audience of a Google ID token (web, iOS, Android).
-    google_client_ids: list[str] = field(default_factory=lambda: _csv("GOOGLE_CLIENT_IDS"))
+    google_client_ids: list[str] = field(default_factory=_google_client_ids)
     # The iOS bundle identifier (and web services ID, if used) that Apple puts in the audience.
     apple_client_ids: list[str] = field(default_factory=lambda: _csv("APPLE_CLIENT_IDS"))
     # Email sign-in: lifetime and limits of the one-time code (the second factor).
