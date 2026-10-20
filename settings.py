@@ -34,6 +34,18 @@ class Settings:
     google_client_ids: list[str] = field(default_factory=lambda: _csv("GOOGLE_CLIENT_IDS"))
     # The iOS bundle identifier (and web services ID, if used) that Apple puts in the audience.
     apple_client_ids: list[str] = field(default_factory=lambda: _csv("APPLE_CLIENT_IDS"))
+    # Email sign-in: lifetime and limits of the one-time code (the second factor).
+    email_code_minutes: int = int(os.environ.get("EMAIL_CODE_MINUTES", "5"))
+    email_code_max_attempts: int = int(os.environ.get("EMAIL_CODE_MAX_ATTEMPTS", "5"))
+    email_code_max_resends: int = int(os.environ.get("EMAIL_CODE_MAX_RESENDS", "3"))
+    email_code_resend_seconds: int = int(os.environ.get("EMAIL_CODE_RESEND_SECONDS", "30"))
+    # Outgoing mail over SMTP. With no SMTP_HOST, codes are printed to the server log instead.
+    smtp_host: str = os.environ.get("SMTP_HOST", "")
+    smtp_port: int = int(os.environ.get("SMTP_PORT", "587"))
+    smtp_username: str = os.environ.get("SMTP_USERNAME", "")
+    smtp_password: str = os.environ.get("SMTP_PASSWORD", "")
+    smtp_starttls: bool = field(default_factory=lambda: os.environ.get("SMTP_STARTTLS", "true").strip().lower() not in {"0", "false", "no", "off"})
+    mail_from: str = os.environ.get("MAIL_FROM", "Bettereads <no-reply@bettereads.app>")
     # Enables POST /auth/dev, a password-less sign-in for local development only.
     dev_login: bool = field(default_factory=lambda: _flag("AUTH_DEV_LOGIN"))
     # Exact origins allowed to call the API from a browser (deployed frontends).

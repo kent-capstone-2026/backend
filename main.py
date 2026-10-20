@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlmodel import Session
 
+import mail
 from auth.middleware import RequireAuthMiddleware
 from auth.routes import router as auth_router
 from books import save_book, search
@@ -19,6 +20,8 @@ async def lifespan(_app: FastAPI):
     if not settings.auth_secret:
         raise RuntimeError("AUTH_SECRET is not set; see backend/.env.example")
     create_db_and_tables()
+    # Settings are read once at startup; after editing .env.local the server must be restarted.
+    print(f"Mail: {mail.describe()}", flush=True)
     yield
 
 
@@ -69,7 +72,7 @@ def read_root():
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "mail": mail.delivery_kind()}
 
 
 @app.get("/items/{item_id}")

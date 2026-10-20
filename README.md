@@ -62,6 +62,12 @@ provider, posts it to this API, and the API answers with its own tokens:
 | `POST /auth/logout` | `{ refresh_token }` | 204 |
 | `GET /auth/me` | bearer access token | the signed-in user |
 | `POST /auth/dev` | `{ email }` | development only, see below |
+| `POST /auth/email/signup` | `{ email, password, first_name?, last_name? }` | creates the account, emails a code; returns a challenge |
+| `POST /auth/email/login` | `{ email, password }` | checks the password, emails a code; returns a challenge |
+| `POST /auth/email/verify` | `{ challenge_id, code }` | checks the code; access + refresh token, user |
+| `POST /auth/email/resend` | `{ challenge_id }` | emails a fresh code for the same challenge |
+| `POST /auth/email/forgot` | `{ email }` | always 202; emails a reset code when the address has a password |
+| `POST /auth/email/reset` | `{ challenge_id, code, new_password }` | sets the password, signs the user out everywhere; 204 |
 
 Every other route requires `Authorization: Bearer <access token>` (see `auth/middleware.py`;
 new endpoints are protected automatically). Access tokens last 15 minutes; refresh tokens
@@ -70,6 +76,25 @@ new endpoints are protected automatically). Access tokens last 15 minutes; refre
 Tables: `user` (the person), `useridentity` (one row per provider login, keyed on the
 provider's subject id), `refreshtoken` (hashed, with `revoked_at`). A verified email from
 a second provider links to the existing account; an unverified one is refused (409).
+
+**Email + password** is the route for people who don't want Google or Apple. Passwords are
+stored as Argon2id hashes in `usercredential` (never in clear). Every email sign-in or sign-up is
+two-factor: after the password, a six-digit code is emailed (`emailcode`, stored hashed) that
+expires after `EMAIL_CODE_MINUTES` (5), works once, allows 5 wrong guesses and 3 resends at least
+30 seconds apart. Verifying the first code also marks the email as verified. Wrong password and
+unknown email return the same 401 so accounts can't be enumerated.
+
+Password reset uses the same codes with a separate purpose: `/auth/email/forgot` always answers 202
+(a placeholder challenge for unknown addresses, so nothing leaks) and emails a reset code only when the
+address has a password; `/auth/email/reset` checks the code, stores the new Argon2id hash and revokes
+every refresh token of that user. A sign-in code can't reset a password and a reset code can't sign in.
+
+Email goes out over SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `MAIL_FROM`);
+any provider with an SMTP endpoint works. With `SMTP_HOST` unset, the message is printed to the
+server log instead, which is how to get the code while developing. The API prints `Mail: …` at startup
+and reports `"mail": "email"` or `"log"` on `/health`; challenge responses carry `delivery`, and the
+app shows a hint when codes are only logged. **Settings are read once at startup: restart the API
+after changing `.env.local`.**
 
 Provider setup:
 - **Google**: create OAuth client IDs (web, iOS, Android) in Google Cloud Console and list

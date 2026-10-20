@@ -73,6 +73,33 @@ class RefreshToken(SQLModel, table=True):
     device_label: str | None = None
 
 
+class UserCredential(SQLModel, table=True):
+    """A password for signing in with email. Argon2id hash only; the password is never stored."""
+
+    user_id: int = Field(foreign_key="user.id", primary_key=True)
+    password_hash: str
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class EmailCode(SQLModel, table=True):
+    """A one-time sign-in code emailed to a user: the second factor for email sign-in.
+    The row is the "challenge"; its id is the handle the app holds while the user reads
+    their email. The code itself is only stored hashed."""
+
+    id: str = Field(primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    purpose: str = "sign_in"
+    code_hash: str
+    expires_at: datetime = Field(sa_column=tz_datetime())
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+    last_sent_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+    # Set when the code is used or the challenge is abandoned (too many wrong guesses).
+    consumed_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+    attempts: int = 0
+    resends: int = 0
+
+
 class UserRole(SQLModel, table=True):
     """Extra roles beyond a normal user, such as "admin" or "author"."""
 
