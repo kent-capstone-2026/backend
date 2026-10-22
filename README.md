@@ -105,6 +105,21 @@ Provider setup:
 `AUTH_DEV_LOGIN=true` enables `POST /auth/dev`, which signs in any email with no proof so
 the app can be worked on before the providers are configured. Never set it in production.
 
+## Shelf
+
+Each signed-in user's books and how far into each (`shelf.py`):
+
+| Endpoint | Body | Result |
+|---|---|---|
+| `GET /shelf` | | the user's books, newest first |
+| `POST /shelf` | `{ query, open_library_key, reading_progress? }` | 201 with the new entry; 200 with the existing one if the book is already there |
+| `PATCH /shelf/{id}` | `{ reading_progress?, current_page? }` | the updated entry |
+| `DELETE /shelf/{id}` | | 204 |
+
+`reading_progress` is one of `not_started`, `just_started`, `halfway`, `almost_finished`, `done`.
+As with `POST /books`, only a book returned by a search can be added. Another user's entry
+answers 404, the same as a missing one.
+
 ## Test
 
 ```

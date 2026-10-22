@@ -125,6 +125,8 @@ class Book(SQLModel, table=True):
     first_publish_year: int | None = None
     # Open Library's cover image id; the image URL is built from it.
     cover_id: int | None = None
+    # Open Library's median page count across editions, when it knows one.
+    page_count: int | None = None
     # Lets us skip books we've already imported.
     open_library_key: str | None = Field(default=None, unique=True)
 
@@ -173,6 +175,8 @@ class BookshelfEntry(SQLModel, table=True):
     book_id: int | None = Field(default=None, foreign_key="book.id")
     custom_book_id: int | None = Field(default=None, foreign_key="custombook.id")
     reading_progress: ReadingProgress = ReadingProgress.NOT_STARTED
+    # The page the reader is on, if they track it.
+    current_page: int | None = None
     created_at: datetime = Field(default_factory=utcnow)
 
 

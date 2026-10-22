@@ -13,6 +13,7 @@ from books import save_book, search
 from database import create_db_and_tables, get_session
 from open_library import cover_url
 from settings import settings
+from shelf import router as shelf_router
 
 
 @asynccontextmanager
@@ -39,6 +40,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(shelf_router)
 
 
 class BookOut(BaseModel):

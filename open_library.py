@@ -1,7 +1,7 @@
 import httpx
 
 SEARCH_URL = "https://openlibrary.org/search.json"
-FIELDS = "key,title,author_key,author_name,cover_i,first_publish_year"
+FIELDS = "key,title,author_key,author_name,cover_i,first_publish_year,number_of_pages_median"
 RESULT_LIMIT = 10
 # Open Library allows 3 requests/second instead of 1 if this includes a contact email.
 USER_AGENT = "BookshelfCapstone/0.1"

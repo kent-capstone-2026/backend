@@ -81,6 +81,7 @@ def insert_book(session: Session, doc: dict) -> Book:
         book_name=doc["title"],
         first_publish_year=doc.get("first_publish_year"),
         cover_id=doc.get("cover_i"),
+        page_count=doc.get("number_of_pages_median"),
         open_library_key=doc["key"],
     )
     session.add(book)
