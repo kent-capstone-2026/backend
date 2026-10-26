@@ -70,6 +70,28 @@ class PhotoOut(BaseModel):
     height: int
 
 
+class MeterOut(BaseModel):
+    """What the app may show while a scan runs. Deliberately not the scan's full `stats`:
+    cost, cumulative token counts and the model name stay on the server."""
+
+    rounds: int
+    crop_calls: int
+    # Tokens in the conversation the model read in its latest round.
+    context_tokens: int
+    seconds: float
+
+
+def meter_out(stats: dict | None) -> MeterOut | None:
+    if not stats:
+        return None
+    return MeterOut(
+        rounds=int(stats.get("rounds") or 0),
+        crop_calls=int(stats.get("crop_calls") or 0),
+        context_tokens=int(stats.get("context_tokens") or 0),
+        seconds=float(stats.get("seconds") or 0),
+    )
+
+
 class ScanOut(BaseModel):
     id: str
     status: str
@@ -81,8 +103,10 @@ class ScanOut(BaseModel):
     queue_position: int | None
     # Worker processes alive right now; 0 means nothing will move until one starts.
     readers_online: int
-    stats: dict | None
+    meter: MeterOut | None
     created_at: datetime
+    # When the current attempt began; the app shows a live clock from it while processing.
+    started_at: datetime | None
     finished_at: datetime | None
     confirmed_at: datetime | None
     items: list[ScanItemOut]
@@ -177,8 +201,9 @@ def scan_out(session: Session, scan: Scan) -> ScanOut:
         progress=scan.progress if scan.status == ScanStatus.PROCESSING.value else None,
         queue_position=queue_position(session, scan),
         readers_online=readers_online(session) if scan.status in OPEN_STATUSES else 0,
-        stats=scan.stats,
+        meter=meter_out(scan.stats),
         created_at=scan.created_at,
+        started_at=scan.started_at,
         finished_at=scan.finished_at,
         confirmed_at=scan.confirmed_at,
         items=[item_out(i) for i in items],

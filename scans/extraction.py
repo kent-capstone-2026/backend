@@ -75,6 +75,8 @@ class RoundInfo:
     cache_write_tokens: int
     cost: float | None
     model: str
+    # Size of the conversation the model read in the latest round (not a running total).
+    context_tokens: int = 0
 
     def as_stats(self) -> dict[str, Any]:
         return {
@@ -85,6 +87,7 @@ class RoundInfo:
             "reasoning_tokens": self.reasoning_tokens,
             "cached_tokens": self.cached_tokens,
             "cache_write_tokens": self.cache_write_tokens,
+            "context_tokens": self.context_tokens,
             "cost": self.cost,
             "model": self.model,
         }
@@ -111,6 +114,7 @@ class _Totals:
     cache_write_tokens: int = 0
     cost: float | None = None
     cache_discount: float | None = None
+    context_tokens: int = 0
     nudges: int = 0
     invalid_submissions: int = 0
     crop_log: list[dict] = field(default_factory=list)
@@ -265,6 +269,7 @@ class Extractor:
             response = await self._client.responses.create(**self._request(input_items))
             totals.rounds += 1
             usage = getattr(response, "usage", None)
+            totals.context_tokens = _usage_number(usage, "input_tokens")
             totals.input_tokens += _usage_number(usage, "input_tokens")
             totals.output_tokens += _usage_number(usage, "output_tokens")
             totals.reasoning_tokens += _usage_number(usage, "output_tokens_details", "reasoning_tokens")
@@ -310,6 +315,7 @@ class Extractor:
                     input_tokens=totals.input_tokens, output_tokens=totals.output_tokens,
                     reasoning_tokens=totals.reasoning_tokens, cached_tokens=totals.cached_tokens,
                     cache_write_tokens=totals.cache_write_tokens, cost=totals.cost, model=self.model,
+                    context_tokens=totals.context_tokens,
                 ))
 
             if result is not None:
@@ -344,6 +350,7 @@ class Extractor:
             "reasoning_tokens": totals.reasoning_tokens,
             "cached_tokens": totals.cached_tokens,
             "cache_write_tokens": totals.cache_write_tokens,
+            "context_tokens": totals.context_tokens,
             "cost": totals.cost,
             "cache_discount": totals.cache_discount,
             "nudges": totals.nudges,

@@ -73,6 +73,8 @@ def test_crops_are_returned_as_images_and_the_submission_is_parsed():
     assert [b.title for b in result.books] == ["Dune"]
     assert stats["rounds"] == 2 and stats["crop_calls"] == 2
     assert stats["input_tokens"] == 2000 and stats["reasoning_tokens"] == 100 and stats["cost"] == pytest.approx(0.02)
+    # The context figure is the latest round's prompt size, not the running total.
+    assert stats["context_tokens"] == 1000
     assert stats["crops"][0] == {"photo_index": 0, "x": 10, "y": 20, "width": 100, "height": 50}
 
     first, second = client.requests

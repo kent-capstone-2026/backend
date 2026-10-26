@@ -34,6 +34,10 @@ def count(session, model):
     return session.exec(select(func.count()).select_from(model)).one()
 
 
+def response_text(client, scan_id):
+    return client.get(f"/scans/{scan_id}").text
+
+
 class FakeExtractor:
     """Plays the model: returns a fixed list, or runs a hook so a test can interfere mid-run."""
 
@@ -51,10 +55,10 @@ class FakeExtractor:
         if self.before_round:
             self.before_round()
         if on_round:
-            await on_round(RoundInfo(rounds=1, crop_calls=2, input_tokens=100, output_tokens=50, reasoning_tokens=10, cached_tokens=0, cache_write_tokens=0, cost=0.01, model=self.model))
+            await on_round(RoundInfo(rounds=1, crop_calls=2, input_tokens=100, output_tokens=50, reasoning_tokens=10, cached_tokens=0, cache_write_tokens=0, cost=0.01, model=self.model, context_tokens=100))
         if self.error:
             raise self.error
-        return Extraction(books=self.books), {"rounds": 1, "crop_calls": 2, "input_tokens": 100, "output_tokens": 50, "reasoning_tokens": 10, "cached_tokens": 0, "cost": 0.01, "nudges": 0, "crops": []}
+        return Extraction(books=self.books), {"rounds": 1, "crop_calls": 2, "input_tokens": 100, "output_tokens": 50, "reasoning_tokens": 10, "cached_tokens": 0, "context_tokens": 100, "cost": 0.01, "nudges": 0, "crops": []}
 
 
 def run_worker(scan_id, extractor):
@@ -132,7 +136,9 @@ def test_worker_claims_oldest_first_and_produces_matched_items(client, session, 
 
     body = client.get(f"/scans/{first}").json()
     assert body["status"] == "ready"
-    assert body["stats"]["crop_calls"] == 2 and body["stats"]["model"] == "fake/vision" and "seconds" in body["stats"]
+    assert body["meter"]["crop_calls"] == 2 and body["meter"]["rounds"] == 1 and body["meter"]["seconds"] >= 0
+    # Cost, cumulative token counts and the model name never reach the client.
+    assert "stats" not in body and "cost" not in response_text(client, first) and "fake/vision" not in response_text(client, first)
     titles = [(i["title"], i["match_state"], i["selected_key"]) for i in body["items"]]
     assert titles == [
         ("Dune", "matched", DUNE["key"]),
@@ -377,7 +383,8 @@ def test_progress_is_shown_while_processing_and_cleared_after(client, session, s
             return await super().extract(photos, on_round)
 
     worker.claim("w1")
-    assert client.get(f"/scans/{scan_id}").json()["progress"] == "Starting"
+    body = client.get(f"/scans/{scan_id}").json()
+    assert body["progress"] == "Starting" and body["started_at"] is not None
     run_worker(scan_id, ChattyExtractor(SHELF))
     assert seen == ["Taking a first look at the shelf", "Reading shelf 1 of 2"]
     body = client.get(f"/scans/{scan_id}").json()
@@ -417,7 +424,7 @@ def test_a_retry_reuses_the_models_answer_instead_of_paying_for_it_again(client,
     session.refresh(scan)
     assert scan.status == "queued" and first.runs == 1
     assert [b["title"] for b in scan.raw_output["books"]] == [b.title for b in SHELF]
-    assert scan.stats["crop_calls"] == 2
+    assert scan.stats["crop_calls"] == 2 and scan.stats["cost"] == 0.01
 
     # Second attempt: matching works again and the model is not called.
     monkeypatch.undo()
@@ -428,4 +435,4 @@ def test_a_retry_reuses_the_models_answer_instead_of_paying_for_it_again(client,
     body = client.get(f"/scans/{scan_id}").json()
     assert body["status"] == "ready" and second.runs == 0
     assert [i["title"] for i in body["items"]] == [b.title for b in SHELF]
-    assert body["stats"]["crop_calls"] == 2
+    assert body["meter"]["crop_calls"] == 2
