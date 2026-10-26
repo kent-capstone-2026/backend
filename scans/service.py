@@ -299,45 +299,74 @@ def select_candidate(item: ScanItem, key: str | None) -> bool:
 
 def confirm_scan(session: Session, scan: Scan, item_ids: list[int] | None, add_unmatched_as_custom: bool) -> dict:
     """Add the reviewed books to the owner's shelf. Matched items become Book rows (imported
-    from their chosen candidate) and unmatched ones CustomBook rows when asked."""
-    from books import insert_book  # local import: books.py is also imported by main.py
+    from their chosen candidate) and unmatched ones CustomBook rows when asked.
+
+    Done in a handful of multi-row statements and one commit: with a hosted database every
+    statement is a network round trip, and the per-book version took close to a minute for
+    a full shelf."""
+    from books import import_books  # local import: books.py is also imported by main.py
 
     counts = {"added": 0, "already_owned": 0, "custom": 0, "skipped": 0}
     items = session.exec(select(ScanItem).where(ScanItem.scan_id == scan.id).order_by(ScanItem.position)).all()
+
+    # Sort the items: which get a Book from Open Library, which become custom entries.
+    matched: list[tuple[ScanItem, dict]] = []
+    custom_items: list[ScanItem] = []
     for item in items:
         if item.removed or (item_ids is not None and item.id not in item_ids):
             counts["skipped"] += 1
-            continue
-        if item.bookshelf_entry_id is not None:
+        elif item.bookshelf_entry_id is not None:
             counts["already_owned"] += 1
-            continue
-        entry: BookshelfEntry | None = None
-        if item.selected_key:
+        elif item.selected_key:
             doc = next((d for d in item.candidates if d.get("key") == item.selected_key), None)
             if doc is None:
                 counts["skipped"] += 1
-                continue
-            book = insert_book(session, {k: v for k, v in doc.items() if k != "score"})
-            entry = session.exec(select(BookshelfEntry).where(BookshelfEntry.owner_id == scan.owner_id, BookshelfEntry.book_id == book.id)).first()
-            if entry is not None:
-                counts["already_owned"] += 1
             else:
-                entry = BookshelfEntry(owner_id=scan.owner_id, book_id=book.id)
-                session.add(entry)
-                session.flush()
-                counts["added"] += 1
+                matched.append((item, {k: v for k, v in doc.items() if k != "score"}))
         elif add_unmatched_as_custom:
-            custom = CustomBook(book_name=item.title, author=", ".join(item.authors), created_by_id=scan.owner_id)
-            session.add(custom)
-            session.flush()
-            entry = BookshelfEntry(owner_id=scan.owner_id, custom_book_id=custom.id)
-            session.add(entry)
-            session.flush()
-            counts["custom"] += 1
+            custom_items.append(item)
         else:
             counts["skipped"] += 1
-            continue
-        item.bookshelf_entry_id = entry.id
+
+    # Books: import every chosen candidate at once, then see which are already on the shelf.
+    books = import_books(session, [doc for _, doc in matched])
+    owned: dict[int, BookshelfEntry] = {}
+    if books:
+        rows = session.exec(select(BookshelfEntry).where(BookshelfEntry.owner_id == scan.owner_id, BookshelfEntry.book_id.in_([b.id for b in books.values()]))).all()
+        owned = {e.book_id: e for e in rows}
+    new_entries: list[tuple[ScanItem, BookshelfEntry]] = []
+    seen_books: set[int] = set()
+    for item, doc in matched:
+        book = books[doc["key"]]
+        if book.id in owned:
+            counts["already_owned"] += 1
+            item.bookshelf_entry_id = owned[book.id].id
+        elif book.id in seen_books:
+            # The same work twice in one scan (two copies): one shelf entry.
+            counts["already_owned"] += 1
+        else:
+            seen_books.add(book.id)
+            new_entries.append((item, BookshelfEntry(owner_id=scan.owner_id, book_id=book.id)))
+            counts["added"] += 1
+
+    # Custom books for the unmatched items, when asked.
+    customs = [(item, CustomBook(book_name=item.title, author=", ".join(item.authors), created_by_id=scan.owner_id)) for item in custom_items]
+    if customs:
+        session.add_all([c for _, c in customs])
+        session.flush()
+        for item, custom in customs:
+            new_entries.append((item, BookshelfEntry(owner_id=scan.owner_id, custom_book_id=custom.id)))
+            counts["custom"] += 1
+
+    if new_entries:
+        session.add_all([e for _, e in new_entries])
+        session.flush()  # one multi-row INSERT ... RETURNING
+        for item, entry in new_entries:
+            item.bookshelf_entry_id = entry.id
+    # Point the items at their entries; the ORM sends these updates as one batch.
+    for item, _ in matched:
+        session.add(item)
+    for item in custom_items:
         session.add(item)
 
     scan.confirmed_at = utcnow()

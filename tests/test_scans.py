@@ -9,7 +9,7 @@ from sqlmodel import func, select
 
 import models
 import worker
-from models import Book, BookshelfEntry, CustomBook, Scan, ScanItem, ScanStatus, utcnow
+from models import Author, Book, BookshelfEntry, CustomBook, Scan, ScanItem, ScanStatus, utcnow
 from scans.extraction import RoundInfo
 from scans.schema import Extraction, ShelfBook
 from scans.service import ScanCancelled
@@ -527,3 +527,39 @@ def test_deleting_someone_elses_scan_is_a_404(client, anon_client, session):
 
     anon_client.headers["Authorization"] = f"Bearer {tokens.create_access_token(other.id)}"
     assert anon_client.delete(f"/scans/{scan_id}").status_code == 404
+
+
+def test_confirming_a_full_shelf_takes_a_handful_of_statements(client, session, shelf_search):
+    """Every statement is a round trip to the hosted database; a big shelf must not cost
+    several per book. 87 books with 20 distinct authors: a handful of lookups, not hundreds."""
+    from sqlalchemy import event
+
+    import database
+
+    books = []
+    for i in range(87):
+        key = f"/works/OLPERF{i}W"
+        shelf_search.by_title[f"perf book {i}"] = [{"key": key, "title": f"Perf Book {i}", "author_key": [f"OLPERFA{i % 20}"], "author_name": [f"Author {i % 20}"], "first_publish_year": 2000}]
+        books.append(ShelfBook(title=f"Perf Book {i}", authors=[f"Author {i % 20}"], confidence="high", shelf=1, position=i + 1))
+    scan = ready_scan(client, shelf_search, books)
+    assert all(i["match_state"] == "matched" for i in scan["items"])
+
+    statements = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(database.engine, "before_cursor_execute", record)
+    try:
+        body = client.post(f"/scans/{scan['id']}/confirm", json={}).json()
+    finally:
+        event.remove(database.engine, "before_cursor_execute", record)
+    assert body["added"] == 87
+    assert count(session, BookshelfEntry) == 87 and count(session, Book) == 87 and count(session, Author) == 20
+    # Postgres batches the inserts into a few multi-row statements (11 in total, measured on
+    # Neon); SQLite inserts row by row, so count the lookups, which the old per-book code
+    # issued three of for every book.
+    selects = [st for st in statements if st.lstrip().upper().startswith("SELECT")]
+    assert len(selects) <= 10, f"{len(selects)} SELECTs: {selects[:8]}"
+    library = client.get("/library").json()
+    assert len(library) == 87 and sorted({a for b in library for a in b["authors"]}) == sorted({f"Author {i}" for i in range(20)})

@@ -99,15 +99,68 @@ def insert_book(session: Session, doc: dict) -> Book:
     return book
 
 
+def import_books(session: Session, docs: list[dict]) -> dict[str, Book]:
+    """Import many Open Library docs in a handful of statements, where insert_book would
+    spend several per book (each a network round trip to a hosted database). Returns the
+    Book for every doc key, existing or new. Rows are flushed, not committed."""
+    by_key: dict[str, dict] = {}
+    for doc in docs:
+        if doc.get("key") and doc["key"] not in by_key:
+            by_key[doc["key"]] = doc
+    if not by_key:
+        return {}
+
+    books = {b.open_library_key: b for b in session.exec(select(Book).where(Book.open_library_key.in_(list(by_key)))).all()}
+    new_books = [
+        Book(book_name=doc["title"], first_publish_year=doc.get("first_publish_year"), cover_id=doc.get("cover_i"), open_library_key=key)
+        for key, doc in by_key.items()
+        if key not in books
+    ]
+    if not new_books:
+        return books
+    session.add_all(new_books)
+    session.flush()  # one multi-row INSERT ... RETURNING
+    books.update({b.open_library_key: b for b in new_books})
+
+    # Authors of the new books: fetch the ones we have, create the rest, link them all.
+    wanted: dict[str, str] = {}
+    for book in new_books:
+        doc = by_key[book.open_library_key]
+        for key, name in zip(doc.get("author_key", []), doc.get("author_name", [])):
+            wanted.setdefault(key, name)
+    authors: dict[str, Author] = {}
+    if wanted:
+        authors = {a.open_library_key: a for a in session.exec(select(Author).where(Author.open_library_key.in_(list(wanted)))).all()}
+        new_authors = [_new_author(key, name) for key, name in wanted.items() if key not in authors]
+        if new_authors:
+            session.add_all(new_authors)
+            session.flush()
+            authors.update({a.open_library_key: a for a in new_authors})
+    links = []
+    for book in new_books:
+        doc = by_key[book.open_library_key]
+        for key in doc.get("author_key", []):
+            if key in authors:
+                links.append(BookAuthor(book_id=book.id, author_id=authors[key].id))
+    if links:
+        session.add_all(links)
+        session.flush()
+    return books
+
+
+def _new_author(key: str, name: str) -> Author:
+    first_name, _, last_name = name.rpartition(" ")
+    if not first_name:
+        first_name, last_name = last_name, None
+    return Author(first_name=first_name, last_name=last_name, open_library_key=key)
+
+
 def get_or_create_author(session: Session, key: str, name: str) -> Author:
     author = session.exec(select(Author).where(Author.open_library_key == key)).first()
     if author:
         return author
 
-    first_name, _, last_name = name.rpartition(" ")
-    if not first_name:
-        first_name, last_name = last_name, None
-    author = Author(first_name=first_name, last_name=last_name, open_library_key=key)
+    author = _new_author(key, name)
     session.add(author)
     session.flush()
     return author
