@@ -195,17 +195,78 @@ def discard_photos(scan_id: str) -> None:
         scan = session.get(Scan, scan_id)
         if scan is None:
             return
-        pathnames = [p["pathname"] for p in scan.photos if p.get("pathname")]
-        if not pathnames:
-            return
-        try:
-            storage.delete_photos(pathnames)
-        except Exception:  # storage trouble must not break the scan's state
-            log.exception("could not delete photos of scan %s", scan_id)
-            return
-        scan.photos = [{k: v for k, v in p.items() if k not in ("pathname", "url")} for p in scan.photos]
-        session.add(scan)
-        session.commit()
+        if _delete_photo_files(scan):
+            session.add(scan)
+            session.commit()
+
+
+def _delete_photo_files(scan: Scan) -> bool:
+    """Remove the scan's photos from storage. False if storage refused (the caller then
+    leaves the pathnames in place so a later pass can try again)."""
+    pathnames = [p["pathname"] for p in scan.photos if p.get("pathname")]
+    if not pathnames:
+        return True
+    try:
+        storage.delete_photos(pathnames)
+    except Exception:
+        log.exception("could not delete photos of scan %s", scan.id)
+        return False
+    scan.photos = [{k: v for k, v in p.items() if k not in ("pathname", "url")} for p in scan.photos]
+    return True
+
+
+def delete_scan(session: Session, scan: Scan) -> bool:
+    """Remove a scan entirely: photos, extracted books and the row. Books already added to
+    the shelf stay; only the scan's own records go. False if the photos could not be deleted."""
+    if not _delete_photo_files(scan):
+        return False
+    session.exec(delete(ScanItem).where(ScanItem.scan_id == scan.id))
+    session.delete(scan)
+    session.commit()
+    return True
+
+
+def expire_scan(session: Session, scan: Scan) -> bool:
+    """A review nobody finished: drop its photos and books, keep a row that says so."""
+    if not _delete_photo_files(scan):
+        return False
+    session.exec(delete(ScanItem).where(ScanItem.scan_id == scan.id))
+    scan.status = ScanStatus.EXPIRED.value
+    scan.progress = None
+    scan.finished_at = utcnow()
+    session.add(scan)
+    session.commit()
+    return True
+
+
+FINISHED_STATUSES = (ScanStatus.FAILED.value, ScanStatus.CANCELLED.value, ScanStatus.EXPIRED.value)
+
+
+def run_maintenance(session: Session) -> dict[str, int]:
+    """Housekeeping the worker runs every hour. Unconfirmed scans older than the review
+    window are expired, finished rows older than the history window are deleted, and the
+    Open Library search cache is trimmed."""
+    from books import delete_expired_searches  # local import: books.py is also imported by main.py
+
+    now = utcnow()
+    review_cutoff = now - timedelta(days=settings.scan_review_ttl_days)
+    history_cutoff = now - timedelta(days=settings.scan_history_ttl_days)
+    counts = {"expired": 0, "deleted": 0}
+
+    waiting = session.exec(select(Scan).where(Scan.status.in_((ScanStatus.READY.value, ScanStatus.QUEUED.value)), Scan.confirmed_at.is_(None))).all()
+    for scan in waiting:
+        ended = scan.finished_at or scan.created_at
+        if as_utc(ended) < review_cutoff and expire_scan(session, scan):
+            counts["expired"] += 1
+
+    finished = session.exec(select(Scan).where(Scan.status.in_(FINISHED_STATUSES))).all()
+    for scan in finished:
+        ended = scan.finished_at or scan.created_at
+        if as_utc(ended) < history_cutoff and delete_scan(session, scan):
+            counts["deleted"] += 1
+
+    delete_expired_searches(session)
+    return counts
 
 
 # --- Review and confirm (called from the API) -------------------------------------------------

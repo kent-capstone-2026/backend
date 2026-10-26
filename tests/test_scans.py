@@ -436,3 +436,94 @@ def test_a_retry_reuses_the_models_answer_instead_of_paying_for_it_again(client,
     assert body["status"] == "ready" and second.runs == 0
     assert [i["title"] for i in body["items"]] == [b.title for b in SHELF]
     assert body["meter"]["crop_calls"] == 2
+
+
+# --- Expiry and deletion -----------------------------------------------------------------------
+
+
+def age(session, scan_id, days, field="finished_at"):
+    scan = session.get(Scan, scan_id)
+    setattr(scan, field, utcnow() - timedelta(days=days))
+    session.add(scan)
+    session.commit()
+
+
+def test_unconfirmed_scans_expire_after_the_review_window(client, session, shelf_search, photo_storage):
+    from scans.service import run_maintenance
+
+    old = ready_scan(client, shelf_search)["id"]
+    fresh = ready_scan(client, shelf_search)["id"]
+    confirmed = ready_scan(client, shelf_search)["id"]
+    client.post(f"/scans/{confirmed}/confirm", json={})
+    never_picked_up = upload(client).json()["id"]
+    age(session, old, 8)
+    age(session, confirmed, 8)
+    age(session, never_picked_up, 8, field="created_at")
+    assert len(photo_storage.blobs) == 3  # old, fresh, never_picked_up (confirm deleted its own)
+
+    counts = run_maintenance(session)
+    assert counts == {"expired": 2, "deleted": 0}
+    assert client.get(f"/scans/{old}").json()["status"] == "expired"
+    assert client.get(f"/scans/{old}").json()["items"] == []
+    assert client.get(f"/scans/{never_picked_up}").json()["status"] == "expired"
+    assert client.get(f"/scans/{fresh}").json()["status"] == "ready"
+    assert client.get(f"/scans/{confirmed}").json()["status"] == "ready"
+    assert len(photo_storage.blobs) == 1  # only the fresh scan still has its photo
+    assert count(session, ScanItem) == 2 * len(SHELF)  # fresh and confirmed keep their books
+    # Expired scans are not claimed by workers.
+    assert worker.claim("w1") is None
+
+
+def test_old_finished_rows_are_removed_and_the_search_cache_trimmed(client, session, shelf_search, monkeypatch):
+    import books
+    from scans.service import run_maintenance
+
+    cancelled = upload(client).json()["id"]
+    client.post(f"/scans/{cancelled}/cancel")
+    age(session, cancelled, 31)
+    recent = upload(client).json()["id"]
+    client.post(f"/scans/{recent}/cancel")
+    trimmed = []
+    monkeypatch.setattr(books, "delete_expired_searches", lambda s: trimmed.append(True))
+
+    counts = run_maintenance(session)
+    assert counts == {"expired": 0, "deleted": 1}
+    assert client.get(f"/scans/{cancelled}").status_code == 404
+    assert client.get(f"/scans/{recent}").json()["status"] == "cancelled"
+    assert trimmed == [True]
+
+
+def test_deleting_a_scan_removes_its_photos_books_and_row(client, session, shelf_search, photo_storage):
+    scan = ready_scan(client, shelf_search)
+    assert photo_storage.blobs
+    assert client.delete(f"/scans/{scan['id']}").status_code == 204
+    assert client.get(f"/scans/{scan['id']}").status_code == 404
+    assert photo_storage.blobs == {} and count(session, ScanItem) == 0
+    assert client.get("/scans").json() == []
+
+
+def test_deleting_a_confirmed_scan_keeps_the_books_on_the_shelf(client, session, shelf_search):
+    scan = ready_scan(client, shelf_search)
+    client.post(f"/scans/{scan['id']}/confirm", json={})
+    assert client.delete(f"/scans/{scan['id']}").status_code == 204
+    assert count(session, BookshelfEntry) == 2
+    assert len(client.get("/library").json()) == 2
+
+
+def test_a_running_scan_cannot_be_deleted_until_cancelled(client, session):
+    scan_id = upload(client).json()["id"]
+    worker.claim("w1")
+    assert client.delete(f"/scans/{scan_id}").status_code == 409
+    client.post(f"/scans/{scan_id}/cancel")
+    assert client.delete(f"/scans/{scan_id}").status_code == 204
+
+
+def test_deleting_someone_elses_scan_is_a_404(client, anon_client, session):
+    scan_id = upload(client).json()["id"]
+    other = models.User(email="other2@example.com")
+    session.add(other)
+    session.commit()
+    from auth import tokens
+
+    anon_client.headers["Authorization"] = f"Bearer {tokens.create_access_token(other.id)}"
+    assert anon_client.delete(f"/scans/{scan_id}").status_code == 404

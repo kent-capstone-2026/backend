@@ -20,7 +20,7 @@ from sqlmodel import Session, select
 from database import engine
 from models import Scan, ScanStatus, WorkerStatus, utcnow
 from scans.extraction import ExtractionError, Extractor, build_client
-from scans.service import ScanCancelled, as_utc, discard_photos, process_scan, stale_before
+from scans.service import ScanCancelled, as_utc, discard_photos, process_scan, run_maintenance, stale_before
 from settings import settings
 
 log = logging.getLogger("worker")
@@ -30,6 +30,8 @@ STALE_CHECK_SECONDS = 60.0
 # How often a worker announces itself; the API treats one unseen for 3x this as gone.
 PRESENCE_SECONDS = 10.0
 PRESENCE_FORGET_SECONDS = 300.0
+# Expiry of unconfirmed scans and pruning of old rows: once at startup, then hourly.
+MAINTENANCE_SECONDS = 3600.0
 
 
 # --- Queue operations (synchronous; the loops call them through asyncio.to_thread) ----------
@@ -197,6 +199,25 @@ async def claim_loop(index: int, worker_id: str, extractor: Extractor, stop: asy
             running["count"] -= 1
 
 
+def maintenance() -> dict:
+    with Session(engine) as session:
+        return run_maintenance(session)
+
+
+async def maintenance_loop(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            counts = await asyncio.to_thread(maintenance)
+            if any(counts.values()):
+                log.info("maintenance: expired %d scan(s), deleted %d old row(s)", counts["expired"], counts["deleted"])
+        except Exception:
+            log.exception("maintenance pass failed")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=MAINTENANCE_SECONDS)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def stale_loop(stop: asyncio.Event) -> None:
     while not stop.is_set():
         try:
@@ -230,6 +251,7 @@ async def main() -> None:
     running = {"count": 0}
     tasks = [asyncio.create_task(claim_loop(i, worker_id, extractor, stop, running)) for i in range(settings.scan_workers)]
     tasks.append(asyncio.create_task(stale_loop(stop)))
+    tasks.append(asyncio.create_task(maintenance_loop(stop)))
     tasks.append(asyncio.create_task(presence_loop(stop, worker_id, extractor.model, settings.scan_workers, running)))
     await stop.wait()
     log.info("stopping; running scans go back to the queue")

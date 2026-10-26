@@ -134,6 +134,12 @@ The model is reached through OpenRouter (`OPENROUTER_API_KEY`, `SCAN_MODEL`), so
 can be swapped by changing one variable. Photos sit in a Vercel Blob store
 (`BLOB_READ_WRITE_TOKEN`) until the scan is confirmed or cancelled, then they are deleted.
 
+The worker also does the housekeeping, once at startup and then hourly: scans nobody
+confirms within `SCAN_REVIEW_TTL_DAYS` (7) are expired (photos and extracted books deleted,
+the row kept as `expired`), finished rows older than `SCAN_HISTORY_TTL_DAYS` (30) are
+removed, and the Open Library search cache is trimmed. `DELETE /scans/{id}` throws a scan
+away on demand.
+
 To try a model on a photo without the app or the database:
 
 ```

@@ -78,6 +78,10 @@ class Settings:
     scan_max_attempts: int = int(os.environ.get("SCAN_MAX_ATTEMPTS", "3"))
     # A processing scan with no heartbeat for this long is assumed orphaned and requeued.
     scan_stale_seconds: int = int(os.environ.get("SCAN_STALE_SECONDS", "900"))
+    # A scan nobody confirms is expired after this long (photos and books deleted), and
+    # finished rows (failed, cancelled, expired) are removed after SCAN_HISTORY_TTL_DAYS.
+    scan_review_ttl_days: int = int(os.environ.get("SCAN_REVIEW_TTL_DAYS", "7"))
+    scan_history_ttl_days: int = int(os.environ.get("SCAN_HISTORY_TTL_DAYS", "30"))
     scan_max_upload_mb: int = int(os.environ.get("SCAN_MAX_UPLOAD_MB", "15"))
     scan_max_photos: int = int(os.environ.get("SCAN_MAX_PHOTOS", "6"))
     # Vercel Blob holds the photos while a scan is reviewed. The SDK reads BLOB_READ_WRITE_TOKEN

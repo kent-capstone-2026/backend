@@ -32,6 +32,8 @@ class ScanStatus(str, Enum):
     READY = "ready"
     FAILED = "failed"
     CANCELLED = "cancelled"
+    # Ready but never confirmed within the review window; photos and books are gone.
+    EXPIRED = "expired"
 
 
 class MatchState(str, Enum):

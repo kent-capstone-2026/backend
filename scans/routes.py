@@ -291,6 +291,17 @@ def cancel_scan(scan_id: str, user: CurrentUser, session: Session = Depends(get_
     return scan_out(session, scan)
 
 
+@router.delete("/{scan_id}", status_code=204)
+def delete_scan(scan_id: str, user: CurrentUser, session: Session = Depends(get_session)) -> None:
+    """Throw a scan away: its photos, the books it found and the row itself. Books already
+    added to the shelf are untouched. A running scan must be cancelled first."""
+    scan = owned_scan(session, scan_id, user.id)
+    if scan.status == ScanStatus.PROCESSING.value:
+        raise HTTPException(409, "Cancel the scan before deleting it")
+    if not service.delete_scan(session, scan):
+        raise HTTPException(503, "Could not delete the photos; try again")
+
+
 @router.patch("/{scan_id}/items/{item_id}")
 def update_item(scan_id: str, item_id: int, body: ItemPatch, user: CurrentUser, session: Session = Depends(get_session)) -> ScanItemOut:
     scan = owned_scan(session, scan_id, user.id)
