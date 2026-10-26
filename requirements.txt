@@ -6,3 +6,7 @@ PyJWT[crypto]
 psycopg[binary]
 alembic
 argon2-cffi
+openai
+pillow
+vercel-blob
+rapidfuzz

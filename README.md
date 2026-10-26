@@ -112,3 +112,30 @@ pytest
 ```
 
 Tests use their own temporary SQLite database and never call Open Library, Google or Apple.
+
+## Shelf scans
+
+A user photographs a bookshelf; the app uploads the photos (`POST /scans`), a vision model
+reads the spines, every book is looked up on Open Library, and the user reviews the list
+before it goes on their shelf. The API only queues scans. A separate worker runs them:
+
+```
+python worker.py
+```
+
+The scans table is the queue (oldest `queued` row first, `select … for update skip locked`,
+so several workers can share it). `SCAN_WORKERS` scans run at once per worker process. A
+worker that stops or dies puts its in-flight scans back in the queue on the next start and
+they begin again from the photos; a user's cancel is noticed after the model round in
+flight. The model conversation has no cap on rounds or close-up crops; what each scan
+cost (rounds, crops, tokens, dollars, seconds) is stored on the scan row as `stats`.
+
+The model is reached through OpenRouter (`OPENROUTER_API_KEY`, `SCAN_MODEL`), so providers
+can be swapped by changing one variable. Photos sit in a Vercel Blob store
+(`BLOB_READ_WRITE_TOKEN`) until the scan is confirmed or cancelled, then they are deleted.
+
+To try a model on a photo without the app or the database:
+
+```
+python -m scans.cli photo.jpg
+```

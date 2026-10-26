@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import timedelta
 
 from sqlalchemy.exc import IntegrityError
@@ -16,7 +17,12 @@ def normalize(query: str) -> str:
 def search(session: Session, query: str) -> list[dict]:
     """Return Open Library's matches for the query, asking it only if nobody has
     searched the same thing in the past week."""
-    key = normalize(query)
+    return cached_search(session, normalize(query), lambda: search_books(query))
+
+
+def cached_search(session: Session, key: str, fetch: Callable[[], list[dict]]) -> list[dict]:
+    """Open Library's answer for `key`, from the cache when it is fresh, else from `fetch()`.
+    Keys are namespaced by the caller (plain titles here, "title|author" for scan matching)."""
     cached = session.exec(
         select(SearchCache).where(
             SearchCache.query == key,
@@ -28,7 +34,7 @@ def search(session: Session, query: str) -> list[dict]:
         session.commit()
         return cached.results
 
-    results = search_books(query)
+    results = fetch()
     # Merge so an expired row for this search is refreshed instead of colliding.
     session.merge(SearchCache(query=key, results=results))
     try:

@@ -1,0 +1,289 @@
+"""The scan job itself: photos down from storage, the model reads them, Open Library is
+asked about every book, the results are written back. Runs inside the worker.
+
+Everything that touches the database or blob storage is synchronous and goes through
+asyncio.to_thread, so the worker's event loop stays free for the model calls."""
+
+import asyncio
+import logging
+import time
+from datetime import datetime, timedelta, timezone
+
+from sqlmodel import Session, delete, select
+
+import images
+import storage
+from database import engine
+from models import BookshelfEntry, CustomBook, MatchState, Scan, ScanItem, ScanStatus, utcnow
+from scans import matching
+from scans.extraction import Extractor, Photo, RoundInfo
+from scans.schema import Extraction, ShelfBook
+from settings import settings
+
+log = logging.getLogger(__name__)
+
+
+class ScanCancelled(Exception):
+    """The user cancelled the scan while it was running."""
+
+
+def as_utc(value: datetime) -> datetime:
+    """SQLite hands timestamps back naive; Postgres keeps the zone."""
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+# --- Loading --------------------------------------------------------------------------------
+
+
+def load_photos(records: list[dict]) -> list[Photo]:
+    photos = []
+    for index, record in enumerate(records):
+        original = storage.get_photo(record["pathname"])
+        view = images.model_view(original)
+        photos.append(Photo(index=index, original=original, view=view.data, view_width=view.width, view_height=view.height))
+    return photos
+
+
+# --- Progress -------------------------------------------------------------------------------
+
+
+def heartbeat(scan_id: str, stats: dict | None = None) -> None:
+    """Record that the job is alive, and notice a cancel. Called after every model round."""
+    with Session(engine) as session:
+        scan = session.get(Scan, scan_id)
+        if scan is None or scan.status == ScanStatus.CANCELLED.value:
+            raise ScanCancelled(scan_id)
+        scan.heartbeat_at = utcnow()
+        if stats:
+            scan.stats = {**(scan.stats or {}), **stats}
+        session.add(scan)
+        session.commit()
+
+
+def set_progress(scan_id: str, message: str | None) -> None:
+    """Show the user what the worker is doing. Counts as a heartbeat; notices a cancel."""
+    with Session(engine) as session:
+        scan = session.get(Scan, scan_id)
+        if scan is None or scan.status == ScanStatus.CANCELLED.value:
+            raise ScanCancelled(scan_id)
+        scan.progress = message
+        scan.heartbeat_at = utcnow()
+        session.add(scan)
+        session.commit()
+
+
+# --- Results --------------------------------------------------------------------------------
+
+
+def _order(book: ShelfBook) -> tuple:
+    return (book.out_of_frame, book.photo_index, book.shelf if book.shelf is not None else 10**6, book.position)
+
+
+def save_extraction(scan_id: str, extraction: Extraction, stats: dict) -> None:
+    """Keep the model's answer the moment it arrives. It is the expensive part of a scan:
+    if anything after it fails and the scan is retried, the retry starts from here."""
+    with Session(engine) as session:
+        scan = session.get(Scan, scan_id)
+        if scan is None or scan.status == ScanStatus.CANCELLED.value:
+            raise ScanCancelled(scan_id)
+        scan.raw_output = extraction.model_dump(mode="json")
+        scan.stats = {**(scan.stats or {}), **stats}
+        session.add(scan)
+        session.commit()
+
+
+def saved_extraction(scan: Scan) -> tuple[Extraction, dict] | None:
+    """The model's answer from an earlier attempt at this scan, if it got that far."""
+    if not scan.raw_output or "books" not in scan.raw_output:
+        return None
+    try:
+        return Extraction.model_validate(scan.raw_output), dict(scan.stats or {})
+    except ValueError:
+        return None
+
+
+def write_results(scan_id: str, extraction: Extraction, stats: dict) -> None:
+    """Match every book and store the items; the scan becomes `ready`."""
+    with Session(engine) as session:
+        scan = session.get(Scan, scan_id)
+        if scan is None or scan.status == ScanStatus.CANCELLED.value:
+            raise ScanCancelled(scan_id)
+        # A retried scan starts over: drop whatever an earlier attempt wrote.
+        session.exec(delete(ScanItem).where(ScanItem.scan_id == scan_id))
+
+        books = sorted(extraction.books, key=_order)
+        for position, book in enumerate(books, start=1):
+            if position == 1 or position % 5 == 0:
+                scan.progress = f"Looking up book {position} of {len(books)} on Open Library"
+                session.add(scan)
+                session.commit()
+            found = matching.match(book, session)
+            session.add(ScanItem(
+                scan_id=scan_id,
+                position=position,
+                photo_index=book.photo_index,
+                shelf=book.shelf,
+                title=book.title,
+                authors=book.authors,
+                raw_text=book.raw_text,
+                confidence=book.confidence,
+                source=book.source,
+                kind=book.kind,
+                isbn=book.isbn,
+                notes=book.notes,
+                out_of_frame=book.out_of_frame,
+                candidates=found.candidates,
+                selected_key=found.selected_key,
+                match_score=found.score,
+                match_state=found.state,
+            ))
+
+        scan.raw_output = extraction.model_dump(mode="json")
+        scan.stats = {**(scan.stats or {}), **stats}
+        scan.status = ScanStatus.READY.value
+        scan.progress = None
+        scan.error = None
+        scan.finished_at = utcnow()
+        session.add(scan)
+        session.commit()
+
+
+async def process_scan(scan_id: str, extractor: Extractor) -> None:
+    """Run one claimed scan to completion. Raises ScanCancelled if the user cancelled."""
+    started = time.monotonic()
+    with Session(engine) as session:
+        scan = session.get(Scan, scan_id)
+        if scan is None:
+            raise ScanCancelled(scan_id)
+        records = list(scan.photos)
+        earlier = saved_extraction(scan)
+        if earlier is None:
+            scan.model = extractor.model
+            session.add(scan)
+            session.commit()
+
+    if earlier is not None:
+        # A previous attempt already paid for the model; only the matching is redone.
+        extraction, stats = earlier
+        log.info("scan %s: reusing the model's answer from attempt %s", scan_id, stats.get("attempt"))
+    else:
+        await asyncio.to_thread(set_progress, scan_id, "Loading your photos")
+        photos = await asyncio.to_thread(load_photos, records)
+        await asyncio.to_thread(set_progress, scan_id, "Taking a first look at the shelf")
+
+        async def on_round(info: RoundInfo) -> None:
+            await asyncio.to_thread(heartbeat, scan_id, {**info.as_stats(), "seconds": round(time.monotonic() - started, 1)})
+
+        async def on_progress(message: str) -> None:
+            await asyncio.to_thread(set_progress, scan_id, message)
+
+        extraction, stats = await extractor.extract(photos, on_round, on_progress)
+        stats["seconds"] = round(time.monotonic() - started, 1)
+        stats["model"] = extractor.model
+        await asyncio.to_thread(save_extraction, scan_id, extraction, stats)
+
+    await asyncio.to_thread(write_results, scan_id, extraction, stats)
+    log.info("scan %s ready: %d books in %ss (%d rounds, %d crops)", scan_id, len(extraction.books), stats["seconds"], stats["rounds"], stats["crop_calls"])
+
+
+# --- Photos ---------------------------------------------------------------------------------
+
+
+def discard_photos(scan_id: str) -> None:
+    """Delete the scan's photos from storage; safe to call more than once."""
+    with Session(engine) as session:
+        scan = session.get(Scan, scan_id)
+        if scan is None:
+            return
+        pathnames = [p["pathname"] for p in scan.photos if p.get("pathname")]
+        if not pathnames:
+            return
+        try:
+            storage.delete_photos(pathnames)
+        except Exception:  # storage trouble must not break the scan's state
+            log.exception("could not delete photos of scan %s", scan_id)
+            return
+        scan.photos = [{k: v for k, v in p.items() if k not in ("pathname", "url")} for p in scan.photos]
+        session.add(scan)
+        session.commit()
+
+
+# --- Review and confirm (called from the API) -------------------------------------------------
+
+
+def rematch_item(session: Session, item: ScanItem) -> None:
+    """Search Open Library again after the reviewer edited the title or authors."""
+    book = ShelfBook(title=item.title, authors=item.authors, isbn=item.isbn)
+    found = matching.match(book, session)
+    item.candidates = found.candidates
+    item.selected_key = found.selected_key
+    item.match_score = found.score
+    item.match_state = found.state
+
+
+def select_candidate(item: ScanItem, key: str | None) -> bool:
+    """Choose one of the item's candidates (or none). False if the key is not a candidate."""
+    if key is None:
+        item.selected_key = None
+        item.match_state = MatchState.NOT_FOUND.value
+        return True
+    doc = next((d for d in item.candidates if d.get("key") == key), None)
+    if doc is None:
+        return False
+    item.selected_key = key
+    item.match_score = doc.get("score")
+    item.match_state = MatchState.MATCHED.value
+    return True
+
+
+def confirm_scan(session: Session, scan: Scan, item_ids: list[int] | None, add_unmatched_as_custom: bool) -> dict:
+    """Add the reviewed books to the owner's shelf. Matched items become Book rows (imported
+    from their chosen candidate) and unmatched ones CustomBook rows when asked."""
+    from books import insert_book  # local import: books.py is also imported by main.py
+
+    counts = {"added": 0, "already_owned": 0, "custom": 0, "skipped": 0}
+    items = session.exec(select(ScanItem).where(ScanItem.scan_id == scan.id).order_by(ScanItem.position)).all()
+    for item in items:
+        if item.removed or (item_ids is not None and item.id not in item_ids):
+            counts["skipped"] += 1
+            continue
+        if item.bookshelf_entry_id is not None:
+            counts["already_owned"] += 1
+            continue
+        entry: BookshelfEntry | None = None
+        if item.selected_key:
+            doc = next((d for d in item.candidates if d.get("key") == item.selected_key), None)
+            if doc is None:
+                counts["skipped"] += 1
+                continue
+            book = insert_book(session, {k: v for k, v in doc.items() if k != "score"})
+            entry = session.exec(select(BookshelfEntry).where(BookshelfEntry.owner_id == scan.owner_id, BookshelfEntry.book_id == book.id)).first()
+            if entry is not None:
+                counts["already_owned"] += 1
+            else:
+                entry = BookshelfEntry(owner_id=scan.owner_id, book_id=book.id)
+                session.add(entry)
+                session.flush()
+                counts["added"] += 1
+        elif add_unmatched_as_custom:
+            custom = CustomBook(book_name=item.title, author=", ".join(item.authors), created_by_id=scan.owner_id)
+            session.add(custom)
+            session.flush()
+            entry = BookshelfEntry(owner_id=scan.owner_id, custom_book_id=custom.id)
+            session.add(entry)
+            session.flush()
+            counts["custom"] += 1
+        else:
+            counts["skipped"] += 1
+            continue
+        item.bookshelf_entry_id = entry.id
+        session.add(item)
+
+    scan.confirmed_at = utcnow()
+    session.add(scan)
+    session.commit()
+    return counts
+
+
+def stale_before() -> datetime:
+    return utcnow() - timedelta(seconds=settings.scan_stale_seconds)
