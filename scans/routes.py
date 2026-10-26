@@ -15,6 +15,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlmodel import Session, select
 
 import images
@@ -262,11 +263,15 @@ def create_scan(user: CurrentUser, photos: list[UploadFile] = File(...), session
 @router.get("")
 def list_scans(user: CurrentUser, session: Session = Depends(get_session)) -> list[ScanSummaryOut]:
     scans = session.exec(select(Scan).where(Scan.owner_id == user.id).order_by(Scan.created_at.desc()).limit(20)).all()
-    out = []
-    for scan in scans:
-        count = len(session.exec(select(ScanItem.id).where(ScanItem.scan_id == scan.id)).all())
-        out.append(ScanSummaryOut(id=scan.id, status=scan.status, photo_count=len(scan.photos), item_count=count, created_at=scan.created_at, confirmed_at=scan.confirmed_at))
-    return out
+    counts: dict[str, int] = {}
+    if scans:
+        # One grouped count instead of a query per scan.
+        rows = session.exec(select(ScanItem.scan_id, func.count()).where(ScanItem.scan_id.in_([s.id for s in scans])).group_by(ScanItem.scan_id)).all()
+        counts = {scan_id: n for scan_id, n in rows}
+    return [
+        ScanSummaryOut(id=scan.id, status=scan.status, photo_count=len(scan.photos), item_count=counts.get(scan.id, 0), created_at=scan.created_at, confirmed_at=scan.confirmed_at)
+        for scan in scans
+    ]
 
 
 @router.get("/{scan_id}")

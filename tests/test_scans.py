@@ -561,5 +561,15 @@ def test_confirming_a_full_shelf_takes_a_handful_of_statements(client, session, 
     # issued three of for every book.
     selects = [st for st in statements if st.lstrip().upper().startswith("SELECT")]
     assert len(selects) <= 10, f"{len(selects)} SELECTs: {selects[:8]}"
-    library = client.get("/library").json()
+    # Reading the shelf back, and listing scans, must not cost a query per row either.
+    statements.clear()
+    event.listen(database.engine, "before_cursor_execute", record)
+    try:
+        library = client.get("/library").json()
+        summaries = client.get("/scans").json()
+    finally:
+        event.remove(database.engine, "before_cursor_execute", record)
     assert len(library) == 87 and sorted({a for b in library for a in b["authors"]}) == sorted({f"Author {i}" for i in range(20)})
+    assert summaries[0]["item_count"] == 87
+    selects = [st for st in statements if st.lstrip().upper().startswith("SELECT")]
+    assert len(selects) <= 8, f"{len(selects)} SELECTs: {selects[:8]}"
