@@ -100,7 +100,12 @@ PROGRESS_MAX_CHARS = 120
 
 
 class ExtractionError(Exception):
-    """The model did not produce a usable list."""
+    """The reading stage did not produce a usable list. `retryable=False` means another
+    attempt cannot help (for example, the Audible account the import needs is gone)."""
+
+    def __init__(self, message: str, *, retryable: bool = True):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 @dataclass

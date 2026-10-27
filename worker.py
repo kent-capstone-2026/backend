@@ -98,8 +98,9 @@ def requeue_abandoned(only_stale: bool) -> int:
         return count
 
 
-def record_failure(scan_id: str, error: str) -> str:
-    """A run crashed: retry later, or fail the scan once it has crashed enough times."""
+def record_failure(scan_id: str, error: str, final: bool = False) -> str:
+    """A run crashed: retry later, or fail the scan once it has crashed enough times
+    (or at once, when `final` says a retry cannot help)."""
     with Session(engine) as session:
         scan = session.get(Scan, scan_id)
         if scan is None or scan.status != ScanStatus.PROCESSING.value:
@@ -107,7 +108,7 @@ def record_failure(scan_id: str, error: str) -> str:
         scan.error = error[:1000]
         scan.worker_id = None
         scan.progress = None
-        if scan.attempts >= settings.scan_max_attempts:
+        if final or scan.attempts >= settings.scan_max_attempts:
             scan.status = ScanStatus.FAILED.value
             scan.finished_at = utcnow()
         else:
@@ -175,7 +176,7 @@ async def run_one(scan_id: str, extractor: Extractor) -> None:
         raise
     except ExtractionError as e:
         log.warning("scan %s: %s", scan_id, e)
-        outcome = await asyncio.to_thread(record_failure, scan_id, str(e))
+        outcome = await asyncio.to_thread(record_failure, scan_id, str(e), not e.retryable)
         log.info("scan %s: %s", scan_id, outcome)
     except Exception as e:
         log.exception("scan %s: crashed", scan_id)

@@ -145,3 +145,28 @@ To try a model on a photo without the app or the database:
 ```
 python -m scans.cli photo.jpg
 ```
+
+## Audible import
+
+A user can connect their Audible account and import the audiobooks they own onto their shelf
+(`audible_link.py`, `audible_routes.py`). Audible has no developer program, so this uses the
+API Audible's own apps use, through the `audible` package (AGPL-3.0):
+
+1. `POST /audible/link/start` builds Amazon's OAuth 2.0 sign-in URL (authorization code with
+   PKCE, scope `device_auth_access`) for a fresh device serial and keeps the verifier under a
+   one-time `state` (`audiblelink`, valid 30 minutes).
+2. The app shows that page; the user signs in on Amazon's own site. Amazon redirects to its own
+   `/ap/maplanding?openid.oa2.authorization_code=…`. The native app intercepts that address in a
+   WebView; on web the user pastes it.
+3. `POST /audible/link/complete` exchanges the code: Amazon registers "Audible for iPhone" on the
+   account (it appears in the user's Amazon device list) and returns access/refresh tokens and
+   device keys, stored encrypted with a key derived from `AUTH_SECRET` (`audibleaccount`).
+4. `POST /audible/import` queues a scan with `source = "audible"` and no photos. The worker
+   fetches `GET /1.0/library` with the stored tokens instead of running the vision model, builds
+   the same `Extraction` a shelf scan produces, and the matching, review and confirm steps are
+   unchanged. Podcasts, periodicals and the parts of multi-part books are skipped.
+5. `DELETE /audible/account` deregisters the device at Amazon (best effort) and deletes the row.
+
+Bookbinder never sees the Amazon password and holds no client registration of its own: it acts
+as an Audible device on the user's account, which Amazon tolerates but does not document. Tests
+fake the three network calls (`register_device`, `deregister_device`, `fetch_items`).

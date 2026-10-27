@@ -156,9 +156,11 @@ async def process_scan(scan_id: str, extractor: Extractor) -> None:
         if scan is None:
             raise ScanCancelled(scan_id)
         records = list(scan.photos)
+        source = scan.source
+        owner_id = scan.owner_id
         earlier = saved_extraction(scan)
         if earlier is None:
-            scan.model = extractor.model
+            scan.model = extractor.model if source == "photos" else source
             session.add(scan)
             session.commit()
 
@@ -166,6 +168,14 @@ async def process_scan(scan_id: str, extractor: Extractor) -> None:
         # A previous attempt already paid for the model; only the matching is redone.
         extraction, stats = earlier
         log.info("scan %s: reusing the model's answer from attempt %s", scan_id, stats.get("attempt"))
+    elif source == "audible":
+        # No photos and no model: the user's Audible library is the list of books.
+        from audible_link import import_library  # late import; audible_link imports this package
+
+        await asyncio.to_thread(set_progress, scan_id, "Fetching your Audible library")
+        extraction, stats = await asyncio.to_thread(import_library, owner_id)
+        stats["seconds"] = round(time.monotonic() - started, 1)
+        await asyncio.to_thread(save_extraction, scan_id, extraction, stats)
     else:
         await asyncio.to_thread(set_progress, scan_id, "Loading your photos")
         photos = await asyncio.to_thread(load_photos, records)

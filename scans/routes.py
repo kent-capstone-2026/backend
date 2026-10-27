@@ -83,8 +83,8 @@ class MeterOut(BaseModel):
 
 
 def meter_out(stats: dict | None) -> MeterOut | None:
-    if not stats:
-        return None
+    if not stats or not stats.get("rounds"):
+        return None  # nothing to meter: no model ran (an Audible import, or not started)
     return MeterOut(
         rounds=int(stats.get("rounds") or 0),
         crop_calls=int(stats.get("crop_calls") or 0),
@@ -96,6 +96,8 @@ def meter_out(stats: dict | None) -> MeterOut | None:
 class ScanOut(BaseModel):
     id: str
     status: str
+    # "photos" (a shelf read by the vision model) or "audible" (an imported library).
+    source: str
     photos: list[PhotoOut]
     error: str | None
     # What the worker is doing right now, while processing.
@@ -116,6 +118,7 @@ class ScanOut(BaseModel):
 class ScanSummaryOut(BaseModel):
     id: str
     status: str
+    source: str
     photo_count: int
     item_count: int
     created_at: datetime
@@ -197,6 +200,7 @@ def scan_out(session: Session, scan: Scan) -> ScanOut:
     return ScanOut(
         id=scan.id,
         status=scan.status,
+        source=scan.source,
         photos=[PhotoOut(width=p.get("width", 0), height=p.get("height", 0)) for p in scan.photos],
         error=scan.error,
         progress=scan.progress if scan.status == ScanStatus.PROCESSING.value else None,
@@ -269,7 +273,7 @@ def list_scans(user: CurrentUser, session: Session = Depends(get_session)) -> li
         rows = session.exec(select(ScanItem.scan_id, func.count()).where(ScanItem.scan_id.in_([s.id for s in scans])).group_by(ScanItem.scan_id)).all()
         counts = {scan_id: n for scan_id, n in rows}
     return [
-        ScanSummaryOut(id=scan.id, status=scan.status, photo_count=len(scan.photos), item_count=counts.get(scan.id, 0), created_at=scan.created_at, confirmed_at=scan.confirmed_at)
+        ScanSummaryOut(id=scan.id, status=scan.status, source=scan.source, photo_count=len(scan.photos), item_count=counts.get(scan.id, 0), created_at=scan.created_at, confirmed_at=scan.confirmed_at)
         for scan in scans
     ]
 

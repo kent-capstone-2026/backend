@@ -197,6 +197,9 @@ class Scan(SQLModel, table=True):
     id: str = Field(primary_key=True)
     owner_id: int = Field(foreign_key="user.id", index=True)
     status: str = Field(default=ScanStatus.QUEUED.value, index=True)
+    # Where the books come from: "photos" (the vision model reads uploaded photos) or
+    # "audible" (the user's Audible library is fetched instead; no photos, no model).
+    source: str = Field(default="photos")
     # The uploaded photos in blob storage: [{"pathname", "url", "width", "height"}].
     photos: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
     # How many times a worker has started this scan; it is failed after too many crashes.
@@ -270,3 +273,33 @@ class SearchCache(SQLModel, table=True):
     results: list[dict] = Field(sa_column=Column(JSON))
     # Refreshed on every search. Searches nobody repeats for a week are deleted.
     last_searched_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class AudibleAccount(SQLModel, table=True):
+    """A user's Audible account, linked by signing in on Amazon's own page. Bookbinder is
+    registered on the account as an Audible device (it shows in Amazon's device list), and
+    the tokens that registration returned are kept here encrypted (see audible_link.py)."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", unique=True, index=True)
+    # Audible marketplace, e.g. "us", "uk", "de" (audible_link.COUNTRIES).
+    country_code: str
+    # The device serial the registration used; needed to tell registrations apart.
+    device_serial: str
+    customer_name: str | None = None
+    # Fernet-encrypted JSON of the Authenticator (access/refresh tokens, device keys, cookies).
+    auth_blob: str
+    linked_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+    last_import_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+
+
+class AudibleLink(SQLModel, table=True):
+    """A sign-in that has been started but not finished: the PKCE verifier and device serial
+    the login URL was built with, kept until the app brings back Amazon's redirect URL."""
+
+    state: str = Field(primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    country_code: str
+    device_serial: str
+    code_verifier: str
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())

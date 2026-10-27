@@ -12,6 +12,7 @@ from auth.middleware import RequireAuthMiddleware
 from auth.routes import router as auth_router
 from books import save_book, search
 from database import create_db_and_tables, get_session
+from audible_routes import router as audible_router
 from library import router as library_router
 from open_library import cover_url, search_isbn
 from scans.routes import router as scans_router
@@ -45,6 +46,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(scans_router)
 app.include_router(library_router)
+app.include_router(audible_router)
 
 
 class BookOut(BaseModel):
