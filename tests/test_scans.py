@@ -573,3 +573,27 @@ def test_confirming_a_full_shelf_takes_a_handful_of_statements(client, session, 
     assert summaries[0]["item_count"] == 87
     selects = [st for st in statements if st.lstrip().upper().startswith("SELECT")]
     assert len(selects) <= 8, f"{len(selects)} SELECTs: {selects[:8]}"
+
+
+def test_deleting_the_library_empties_the_shelf_but_keeps_shared_books(client, anon_client, session, shelf_search):
+    scan = ready_scan(client, shelf_search)
+    client.post(f"/scans/{scan['id']}/confirm", json={"add_unmatched_as_custom": True})
+    assert len(client.get("/library").json()) == 3
+    # Another user's shelf must be untouched.
+    other = models.User(email="other3@example.com")
+    session.add(other)
+    session.commit()
+    other_book = session.exec(select(Book)).first()
+    session.add(BookshelfEntry(owner_id=other.id, book_id=other_book.id))
+    session.commit()
+
+    assert client.delete("/library").json() == {"removed": 3}
+    assert client.get("/library").json() == []
+    assert count(session, Book) == 2 and count(session, Author) == 2  # shared imports stay
+    assert count(session, CustomBook) == 0
+    assert count(session, BookshelfEntry) == 1  # the other user's
+    # The scan's items no longer claim to be on the shelf, so it can be confirmed again.
+    assert all(not i["added_to_shelf"] for i in client.get(f"/scans/{scan['id']}").json()["items"])
+    assert client.post(f"/scans/{scan['id']}/confirm", json={}).json()["added"] == 2
+    assert client.delete("/library").json() == {"removed": 2}
+    assert client.delete("/library").json() == {"removed": 0}

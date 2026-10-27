@@ -1,16 +1,17 @@
 """The user's shelf: what confirmed scans (and the book form) put there.
 
-    GET /library    every book on the signed-in user's shelf, newest first"""
+    GET    /library    every book on the signed-in user's shelf, newest first
+    DELETE /library    empty the shelf (demo convenience; imported books and authors stay)"""
 
 from datetime import datetime
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from sqlmodel import Session, select
+from sqlmodel import Session, delete, select, update
 
 from auth.deps import CurrentUser
 from database import get_session
-from models import Author, Book, BookAuthor, BookshelfEntry, CustomBook
+from models import Author, Book, BookAuthor, BookshelfEntry, CustomBook, ScanItem
 from open_library import cover_url
 
 router = APIRouter(prefix="/library", tags=["library"])
@@ -31,6 +32,29 @@ class LibraryItemOut(BaseModel):
 
 def author_name(author: Author) -> str:
     return f"{author.first_name} {author.last_name}".strip() if author.last_name else author.first_name
+
+
+class ClearedOut(BaseModel):
+    removed: int
+
+
+@router.delete("")
+def clear_library(user: CurrentUser, session: Session = Depends(get_session)) -> ClearedOut:
+    """Remove every book from the signed-in user's shelf. Books and authors imported from
+    Open Library are shared and stay; the user's own custom books go with their entries.
+    Scan items that pointed at the removed entries are unlinked, so a scan can be
+    confirmed again afterwards."""
+    entries = session.exec(select(BookshelfEntry).where(BookshelfEntry.owner_id == user.id)).all()
+    if not entries:
+        return ClearedOut(removed=0)
+    entry_ids = [e.id for e in entries]
+    custom_ids = [e.custom_book_id for e in entries if e.custom_book_id is not None]
+    session.exec(update(ScanItem).where(ScanItem.bookshelf_entry_id.in_(entry_ids)).values(bookshelf_entry_id=None))
+    session.exec(delete(BookshelfEntry).where(BookshelfEntry.id.in_(entry_ids)))
+    if custom_ids:
+        session.exec(delete(CustomBook).where(CustomBook.id.in_(custom_ids)))
+    session.commit()
+    return ClearedOut(removed=len(entry_ids))
 
 
 def progress_value(entry: BookshelfEntry) -> str:
