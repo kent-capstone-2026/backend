@@ -7,11 +7,15 @@ from pydantic import BaseModel
 from sqlmodel import Session
 
 import mail
+import storage
 from auth.middleware import RequireAuthMiddleware
 from auth.routes import router as auth_router
 from books import save_book, search
 from database import create_db_and_tables, get_session
-from open_library import cover_url
+from audible_routes import router as audible_router
+from library import router as library_router
+from open_library import cover_url, search_isbn
+from scans.routes import router as scans_router
 from settings import settings
 
 
@@ -22,6 +26,7 @@ async def lifespan(_app: FastAPI):
     create_db_and_tables()
     # Settings are read once at startup; after editing .env.local the server must be restarted.
     print(f"Mail: {mail.describe()}", flush=True)
+    print(f"Scans: model {settings.scan_model}, photo storage {'configured' if storage.configured() else 'NOT configured'} (run worker.py to process them)", flush=True)
     yield
 
 
@@ -39,6 +44,9 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(scans_router)
+app.include_router(library_router)
+app.include_router(audible_router)
 
 
 class BookOut(BaseModel):
@@ -71,8 +79,10 @@ def read_root():
 
 
 @app.get("/health")
-def health():
-    return {"status": "ok", "mail": mail.delivery_kind()}
+def health(session: Session = Depends(get_session)):
+    from scans.routes import readers_online
+
+    return {"status": "ok", "mail": mail.delivery_kind(), "scan_model": settings.scan_model, "photo_storage": storage.configured(), "readers_online": readers_online(session)}
 
 
 @app.get("/items/{item_id}")
@@ -86,6 +96,18 @@ def find_books(
 ) -> list[BookOut]:
     try:
         return [to_book_out(doc) for doc in search(session, title)]
+    except httpx.HTTPError:
+        raise HTTPException(502, "Open Library is unavailable")
+
+
+@app.get("/books/isbn/{isbn}")
+def find_by_isbn(isbn: str) -> list[BookOut]:
+    """Exact lookup for the barcode on the back of a book (EAN-13 is the ISBN-13)."""
+    digits = "".join(ch for ch in isbn if ch.isdigit() or ch in "Xx")
+    if len(digits) not in (10, 13):
+        raise HTTPException(422, "An ISBN has 10 or 13 digits")
+    try:
+        return [to_book_out(doc) for doc in search_isbn(digits) if "key" in doc]
     except httpx.HTTPError:
         raise HTTPException(502, "Open Library is unavailable")
 

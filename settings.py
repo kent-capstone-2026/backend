@@ -58,6 +58,38 @@ class Settings:
     mail_from: str = os.environ.get("MAIL_FROM", "Bettereads <no-reply@bettereads.app>")
     # Enables POST /auth/dev, a password-less sign-in for local development only.
     dev_login: bool = field(default_factory=lambda: _flag("AUTH_DEV_LOGIN"))
+    # --- Shelf scanning -----------------------------------------------------------
+    # The vision model is reached through OpenRouter (any OpenAI-compatible endpoint works:
+    # change SCAN_API_BASE_URL). SCAN_MODEL is an OpenRouter model id, swappable at any time.
+    openrouter_api_key: str = os.environ.get("OPENROUTER_API_KEY", "")
+    scan_api_base_url: str = os.environ.get("SCAN_API_BASE_URL", "https://openrouter.ai/api/v1")
+    scan_model: str = os.environ.get("SCAN_MODEL", "anthropic/claude-opus-5.5")
+    # Reasoning effort passed to the model (low/medium/high/...); empty leaves the model's default.
+    scan_reasoning_effort: str = os.environ.get("SCAN_REASONING_EFFORT", "medium")
+    # Prompt caching: OpenRouter's top-level cache_control type ("ephemeral"), which puts a
+    # cache breakpoint at the end of the conversation on every round so earlier rounds are
+    # re-read at the provider's cached rate instead of re-paid in full. Empty disables it.
+    scan_cache_control: str = os.environ.get("SCAN_CACHE_CONTROL", "ephemeral")
+    # Optional OpenRouter provider preference, e.g. "anthropic" or "google-vertex,anthropic".
+    scan_provider_order: list[str] = field(default_factory=lambda: _csv("SCAN_PROVIDER_ORDER"))
+    # How many scans one worker process runs at the same time.
+    scan_workers: int = int(os.environ.get("SCAN_WORKERS", "3"))
+    # A scan whose job crashes is retried this many times, then marked failed.
+    scan_max_attempts: int = int(os.environ.get("SCAN_MAX_ATTEMPTS", "3"))
+    # A processing scan with no heartbeat for this long is assumed orphaned and requeued.
+    scan_stale_seconds: int = int(os.environ.get("SCAN_STALE_SECONDS", "900"))
+    # A scan nobody confirms is expired after this long (photos and books deleted), and
+    # finished rows (failed, cancelled, expired) are removed after SCAN_HISTORY_TTL_DAYS.
+    scan_review_ttl_days: int = int(os.environ.get("SCAN_REVIEW_TTL_DAYS", "7"))
+    scan_history_ttl_days: int = int(os.environ.get("SCAN_HISTORY_TTL_DAYS", "30"))
+    scan_max_upload_mb: int = int(os.environ.get("SCAN_MAX_UPLOAD_MB", "15"))
+    scan_max_photos: int = int(os.environ.get("SCAN_MAX_PHOTOS", "6"))
+    # Vercel Blob holds the photos while a scan is reviewed. The SDK reads BLOB_READ_WRITE_TOKEN
+    # itself; BLOB_ACCESS must match the store ("private" or "public").
+    blob_token: str = os.environ.get("BLOB_READ_WRITE_TOKEN", "")
+    blob_access: str = os.environ.get("BLOB_ACCESS", "private")
+    # Open Library allows more requests per second when the User-Agent names a contact.
+    open_library_contact: str = os.environ.get("OPEN_LIBRARY_CONTACT", "")
     # Exact origins allowed to call the API from a browser (deployed frontends).
     cors_origins: list[str] = field(default_factory=lambda: _csv("CORS_ORIGINS"))
     # Pattern for allowed origins; by default any local dev server on a port in the 8000s.

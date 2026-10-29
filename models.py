@@ -23,11 +23,23 @@ class ReadingProgress(str, Enum):
     DONE = "done"
 
 
-class JobStatus(str, Enum):
-    PENDING = "pending"
-    RUNNING = "running"
-    DONE = "done"
+class ScanStatus(str, Enum):
+    """Lifecycle of a bookshelf scan. The scans table doubles as the work queue:
+    workers claim the oldest `queued` row and move it through `processing`."""
+
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    READY = "ready"
     FAILED = "failed"
+    CANCELLED = "cancelled"
+    # Ready but never confirmed within the review window; photos and books are gone.
+    EXPIRED = "expired"
+
+
+class MatchState(str, Enum):
+    MATCHED = "matched"
+    NEEDS_REVIEW = "needs_review"
+    NOT_FOUND = "not_found"
 
 
 class User(SQLModel, table=True):
@@ -176,18 +188,81 @@ class BookshelfEntry(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
 
 
-class OcrJob(SQLModel, table=True):
-    """A bookshelf photo waiting to be read. A worker picks up pending jobs."""
+class Scan(SQLModel, table=True):
+    """One bookshelf scan: the photos a user uploaded and the job that reads them.
+
+    Status values are ScanStatus. A dedicated worker (worker.py) claims `queued` rows
+    oldest first; the app polls the row until it is ready, failed or cancelled."""
+
+    id: str = Field(primary_key=True)
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    status: str = Field(default=ScanStatus.QUEUED.value, index=True)
+    # Where the books come from: "photos" (the vision model reads uploaded photos) or
+    # "audible" (the user's Audible library is fetched instead; no photos, no model).
+    source: str = Field(default="photos")
+    # The uploaded photos in blob storage: [{"pathname", "url", "width", "height"}].
+    photos: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
+    # How many times a worker has started this scan; it is failed after too many crashes.
+    attempts: int = 0
+    error: str | None = None
+    worker_id: str | None = None
+    model: str | None = None
+    # One line about what the worker is doing right now ("Reading shelf 2 of 5"), shown to
+    # the user while they wait. Mostly set by the model itself through a tool.
+    progress: str | None = None
+    # What the model answered, verbatim, and what the run cost: for debugging and tuning.
+    raw_output: dict | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    stats: dict | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+    started_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+    # Touched by the worker after every model round; also where a cancel is noticed.
+    heartbeat_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+    finished_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+    confirmed_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+
+
+class WorkerStatus(SQLModel, table=True):
+    """A scan worker announces itself here every few seconds while it runs, so the API can
+    tell users whether anyone is reading scans right now (and the queue is not just stuck)."""
+
+    id: str = Field(primary_key=True)
+    model: str | None = None
+    # How many scans it runs at once, and how many it is running now.
+    slots: int = 0
+    running: int = 0
+    started_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+    last_seen_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class ScanItem(SQLModel, table=True):
+    """One book the model found in a scan, with its Open Library candidates. The user
+    edits these on the review screen before confirming the scan."""
 
     id: int | None = Field(default=None, primary_key=True)
-    owner_id: int = Field(foreign_key="user.id")
-    # Where the uploaded photo is stored. Not a local path, so storage can change.
-    image_key: str
-    status: JobStatus = JobStatus.PENDING
-    # Titles found in the photo, once the job is done.
-    result: list[str] | None = Field(default=None, sa_column=Column(JSON))
-    error: str | None = None
-    created_at: datetime = Field(default_factory=utcnow)
+    scan_id: str = Field(foreign_key="scan.id", index=True)
+    # Order on the review screen: shelf by shelf, left to right.
+    position: int
+    photo_index: int = 0
+    shelf: int | None = None
+    title: str
+    authors: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    # Exactly what was printed on the book, as read; `title`/`authors` are the normalised guess.
+    raw_text: str | None = None
+    confidence: str = "medium"  # high | medium | low
+    source: str = "read"  # read | inferred | hidden
+    kind: str | None = None  # spine | flat | face
+    isbn: str | None = None
+    notes: str | None = None
+    # A book visible in the photo but not on the bookshelf itself (floor, desk ...).
+    out_of_frame: bool = False
+    # Open Library search docs, best first, each with a "score" (0-100).
+    candidates: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
+    selected_key: str | None = None
+    match_score: int | None = None
+    match_state: str = MatchState.NOT_FOUND.value
+    removed: bool = False
+    # Set when the scan was confirmed and this book was added to the user's shelf.
+    bookshelf_entry_id: int | None = Field(default=None, foreign_key="bookshelfentry.id")
 
 
 class SearchCache(SQLModel, table=True):
@@ -198,3 +273,33 @@ class SearchCache(SQLModel, table=True):
     results: list[dict] = Field(sa_column=Column(JSON))
     # Refreshed on every search. Searches nobody repeats for a week are deleted.
     last_searched_at: datetime = Field(default_factory=utcnow, index=True)
+
+
+class AudibleAccount(SQLModel, table=True):
+    """A user's Audible account, linked by signing in on Amazon's own page. Bookbinder is
+    registered on the account as an Audible device (it shows in Amazon's device list), and
+    the tokens that registration returned are kept here encrypted (see audible_link.py)."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", unique=True, index=True)
+    # Audible marketplace, e.g. "us", "uk", "de" (audible_link.COUNTRIES).
+    country_code: str
+    # The device serial the registration used; needed to tell registrations apart.
+    device_serial: str
+    customer_name: str | None = None
+    # Fernet-encrypted JSON of the Authenticator (access/refresh tokens, device keys, cookies).
+    auth_blob: str
+    linked_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+    last_import_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+
+
+class AudibleLink(SQLModel, table=True):
+    """A sign-in that has been started but not finished: the PKCE verifier and device serial
+    the login URL was built with, kept until the app brings back Amazon's redirect URL."""
+
+    state: str = Field(primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    country_code: str
+    device_serial: str
+    code_verifier: str
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())

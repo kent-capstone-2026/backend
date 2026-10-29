@@ -112,3 +112,61 @@ pytest
 ```
 
 Tests use their own temporary SQLite database and never call Open Library, Google or Apple.
+
+## Shelf scans
+
+A user photographs a bookshelf; the app uploads the photos (`POST /scans`), a vision model
+reads the spines, every book is looked up on Open Library, and the user reviews the list
+before it goes on their shelf. The API only queues scans. A separate worker runs them:
+
+```
+python worker.py
+```
+
+The scans table is the queue (oldest `queued` row first, `select … for update skip locked`,
+so several workers can share it). `SCAN_WORKERS` scans run at once per worker process. A
+worker that stops or dies puts its in-flight scans back in the queue on the next start and
+they begin again from the photos; a user's cancel is noticed after the model round in
+flight. The model conversation has no cap on rounds or close-up crops; what each scan
+cost (rounds, crops, tokens, dollars, seconds) is stored on the scan row as `stats`.
+
+The model is reached through OpenRouter (`OPENROUTER_API_KEY`, `SCAN_MODEL`), so providers
+can be swapped by changing one variable. Photos sit in a Vercel Blob store
+(`BLOB_READ_WRITE_TOKEN`) until the scan is confirmed or cancelled, then they are deleted.
+
+The worker also does the housekeeping, once at startup and then hourly: scans nobody
+confirms within `SCAN_REVIEW_TTL_DAYS` (7) are expired (photos and extracted books deleted,
+the row kept as `expired`), finished rows older than `SCAN_HISTORY_TTL_DAYS` (30) are
+removed, and the Open Library search cache is trimmed. `DELETE /scans/{id}` throws a scan
+away on demand.
+
+To try a model on a photo without the app or the database:
+
+```
+python -m scans.cli photo.jpg
+```
+
+## Audible import
+
+A user can connect their Audible account and import the audiobooks they own onto their shelf
+(`audible_link.py`, `audible_routes.py`). Audible has no developer program, so this uses the
+API Audible's own apps use, through the `audible` package (AGPL-3.0):
+
+1. `POST /audible/link/start` builds Amazon's OAuth 2.0 sign-in URL (authorization code with
+   PKCE, scope `device_auth_access`) for a fresh device serial and keeps the verifier under a
+   one-time `state` (`audiblelink`, valid 30 minutes).
+2. The app shows that page; the user signs in on Amazon's own site. Amazon redirects to its own
+   `/ap/maplanding?openid.oa2.authorization_code=…`. The native app intercepts that address in a
+   WebView; on web the user pastes it.
+3. `POST /audible/link/complete` exchanges the code: Amazon registers "Audible for iPhone" on the
+   account (it appears in the user's Amazon device list) and returns access/refresh tokens and
+   device keys, stored encrypted with a key derived from `AUTH_SECRET` (`audibleaccount`).
+4. `POST /audible/import` queues a scan with `source = "audible"` and no photos. The worker
+   fetches `GET /1.0/library` with the stored tokens instead of running the vision model, builds
+   the same `Extraction` a shelf scan produces, and the matching, review and confirm steps are
+   unchanged. Podcasts, periodicals and the parts of multi-part books are skipped.
+5. `DELETE /audible/account` deregisters the device at Amazon (best effort) and deletes the row.
+
+Bookbinder never sees the Amazon password and holds no client registration of its own: it acts
+as an Audible device on the user's account, which Amazon tolerates but does not document. Tests
+fake the three network calls (`register_device`, `deregister_device`, `fetch_items`).
