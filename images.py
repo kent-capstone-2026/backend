@@ -47,6 +47,11 @@ def _open(data: bytes) -> Image.Image:
     return img.convert("RGB")
 
 
+def open_photo(data: bytes) -> Image.Image:
+    """Decode an upload into an upright RGB image at its original size."""
+    return _open(data)
+
+
 def normalize_upload(data: bytes) -> Encoded:
     """Decode an uploaded photo, apply its EXIF rotation, cap the long edge and re-encode as
     plain JPEG. Saving a new image drops the metadata, including any GPS position."""

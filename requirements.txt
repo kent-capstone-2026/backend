@@ -12,3 +12,4 @@ vercel-blob
 rapidfuzz
 audible
 cryptography
+pyzbar
