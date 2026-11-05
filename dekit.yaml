@@ -1,0 +1,8 @@
+tasks:
+  api:
+    cmd: ["just", "fastapi"]
+    autostart: true
+
+  ai-worker:
+    cmd: ["just", "ai-worker"]
+    autostart: true
