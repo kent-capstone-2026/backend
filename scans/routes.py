@@ -1,6 +1,7 @@
 """The scan API: upload photos, poll, review, confirm.
 
     POST   /scans                      photos in, a queued scan out (202)
+    POST   /scans/barcode              barcode photos in, a ready scan out (201)
     GET    /scans                      the user's recent scans
     GET    /scans/{id}                 status, items and candidates; polled by the app
     POST   /scans/{id}/cancel          queued or processing -> cancelled
@@ -24,7 +25,7 @@ from auth.deps import CurrentUser
 from database import get_session
 from models import Scan, ScanItem, ScanStatus, WorkerStatus
 from open_library import cover_url
-from scans import service
+from scans import barcodes, service
 from settings import settings
 
 log = logging.getLogger(__name__)
@@ -261,6 +262,41 @@ def create_scan(user: CurrentUser, photos: list[UploadFile] = File(...), session
     session.add(scan)
     session.commit()
     session.refresh(scan)
+    return scan_out(session, scan)
+
+
+@router.post("/barcode", status_code=201)
+def create_barcode_scan(user: CurrentUser, photos: list[UploadFile] = File(...), session: Session = Depends(get_session)) -> ScanOut:
+    """Read the ISBN barcodes in the photos right now; the scan comes back `ready` for review.
+    Nothing is stored but the books found: no photo storage or worker is needed."""
+    if not photos:
+        raise HTTPException(422, "Add at least one photo")
+    if len(photos) > settings.scan_max_photos:
+        raise HTTPException(422, f"At most {settings.scan_max_photos} photos per scan")
+
+    limit = settings.scan_max_upload_mb * 1024 * 1024
+    found: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for index, upload in enumerate(photos):
+        if upload.content_type not in images.ACCEPTED_CONTENT_TYPES:
+            raise HTTPException(415, "Photos must be JPEG, PNG, WebP or HEIC")
+        data = upload.file.read(limit + 1)
+        if len(data) > limit:
+            raise HTTPException(413, f"Each photo must be under {settings.scan_max_upload_mb} MB")
+        try:
+            isbns = barcodes.read_isbns(data)
+        except images.BadImage as e:
+            raise HTTPException(422, str(e))
+        except barcodes.ReaderUnavailable as e:
+            raise HTTPException(503, str(e))
+        for isbn in isbns:
+            if isbn not in seen:
+                seen.add(isbn)
+                found.append((index, isbn))
+
+    if not found:
+        raise HTTPException(422, "No book barcodes were found. Fill the frame with the barcode on the back cover and try again.")
+    scan = barcodes.create_scan(session, user.id, uuid.uuid4().hex, found)
     return scan_out(session, scan)
 
 
