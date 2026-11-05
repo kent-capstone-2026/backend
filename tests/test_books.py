@@ -217,3 +217,14 @@ def test_book_search_matches_author_names(monkeypatch):
     assert catalog.search_books("Frank Herbert") == [DUNE]
     assert queries[0]["q"] == "Frank Herbert"
     assert "title" not in queries[0]
+
+
+def test_importing_a_book_that_lists_an_author_twice_links_them_once(session):
+    """Open Library sometimes repeats an author on one work; the catalog import met it."""
+    import books
+    from models import BookAuthor
+
+    doc = {"key": "/works/OLTWICEW", "title": "Twice", "author_key": ["OL1A", "OL1A", "OL2A"], "author_name": ["One", "One", "Two"]}
+    imported = books.import_books(session, [doc])
+    session.commit()
+    assert count(session, BookAuthor) == 2 and imported["/works/OLTWICEW"].book_name == "Twice"
