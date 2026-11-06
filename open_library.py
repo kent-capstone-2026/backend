@@ -42,5 +42,12 @@ def search_isbn(isbn: str) -> list[dict]:
     return _search({"isbn": isbn, "limit": 3})
 
 
+def work_details(open_library_key: str) -> dict:
+    """A work's own record ("/works/OL…W"): description and subjects, which searches lack."""
+    response = httpx.get(f"https://openlibrary.org{open_library_key}.json", headers={"User-Agent": USER_AGENT}, timeout=5)
+    response.raise_for_status()
+    return response.json()
+
+
 def cover_url(cover_id: int, size: str = "M") -> str:
     return f"https://covers.openlibrary.org/b/id/{cover_id}-{size}.jpg"

@@ -58,6 +58,9 @@ class Settings:
     mail_from: str = os.environ.get("MAIL_FROM", "Bettereads <no-reply@bettereads.app>")
     # Enables POST /auth/dev, a password-less sign-in for local development only.
     dev_login: bool = field(default_factory=lambda: _flag("AUTH_DEV_LOGIN"))
+    # Amazon Associates tracking id (e.g. "bettereads-20"), added to Amazon and Kindle buy links on
+    # book pages. Empty sends plain links.
+    amazon_associate_tag: str = os.environ.get("AMAZON_ASSOCIATE_TAG", "")
     # --- Shelf scanning -----------------------------------------------------------
     # The vision model is reached through OpenRouter (any OpenAI-compatible endpoint works:
     # change SCAN_API_BASE_URL). SCAN_MODEL is an OpenRouter model id, swappable at any time.
