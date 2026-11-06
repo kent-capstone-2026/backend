@@ -1,8 +1,9 @@
 """The user's shelf: what confirmed scans (and the book form) put there.
 
     GET    /library         every book on the signed-in user's shelf, newest first
-    POST   /library         add one book from an Open Library search by hand
+    POST   /library         add one book by hand, from a search or a book page
     POST   /library/custom  add a book Open Library doesn't have, typed in by hand
+    PATCH  /library/{id}    move a book to another shelf (want to read, reading, finished)
     DELETE /library/{id}    take one book off the shelf
     DELETE /library         empty the shelf (demo convenience; imported books and authors stay)"""
 
@@ -16,7 +17,7 @@ from sqlmodel import Session, delete, select, update
 from auth.deps import CurrentUser
 from books import save_book
 from database import get_session
-from models import Author, Book, BookAuthor, BookshelfEntry, CustomBook, ScanItem
+from models import Author, Book, BookAuthor, BookshelfEntry, CustomBook, ReadingProgress, Scan, ScanItem
 from open_library import cover_url
 
 router = APIRouter(prefix="/library", tags=["library"])
@@ -31,6 +32,8 @@ class LibraryItemOut(BaseModel):
     open_library_key: str | None
     # True for books added by hand or without an Open Library match.
     custom: bool
+    # True for books imported from a digital library (Audible).
+    digital: bool
     reading_progress: str
     added_at: datetime
 
@@ -40,9 +43,15 @@ def author_name(author: Author) -> str:
 
 
 class AddToLibraryRequest(BaseModel):
-    # The search the book came from, as for POST /books: only books a search returned can be added.
-    query: str
     open_library_key: str
+    # The search the book came from, as for POST /books: only books a search returned can be
+    # imported. Leave it out for a book already imported, such as one opened on its book page.
+    query: str | None = None
+    reading_progress: ReadingProgress = ReadingProgress.NOT_STARTED
+
+
+class UpdateEntryRequest(BaseModel):
+    reading_progress: ReadingProgress
 
 
 class AddCustomBookRequest(BaseModel):
@@ -87,16 +96,21 @@ def list_library(user: CurrentUser, session: Session = Depends(get_session)) -> 
 def add_to_library(body: AddToLibraryRequest, user: CurrentUser, response: Response, session: Session = Depends(get_session)) -> LibraryItemOut:
     """Add a book the user picked from a search. Adding one that is already on the shelf
     answers 200 with the existing entry, so a double tap is harmless."""
-    book = save_book(session, body.query, body.open_library_key)
-    if book is None:
-        raise HTTPException(404, "That book wasn't in the search results")
+    if body.query is not None:
+        book = save_book(session, body.query, body.open_library_key)
+        if book is None:
+            raise HTTPException(404, "That book wasn't in the search results")
+    else:
+        book = session.exec(select(Book).where(Book.open_library_key == body.open_library_key)).first()
+        if book is None:
+            raise HTTPException(404, "We don't have that book yet; search for it first")
 
     def existing() -> BookshelfEntry | None:
         return session.exec(select(BookshelfEntry).where(BookshelfEntry.owner_id == user.id, BookshelfEntry.book_id == book.id)).first()
 
     entry = existing()
     if entry is None:
-        entry = BookshelfEntry(owner_id=user.id, book_id=book.id)
+        entry = BookshelfEntry(owner_id=user.id, book_id=book.id, reading_progress=body.reading_progress)
         session.add(entry)
         try:
             session.commit()
@@ -126,12 +140,26 @@ def add_custom_book(body: AddCustomBookRequest, user: CurrentUser, session: Sess
     return to_items(session, [entry])[0]
 
 
-@router.delete("/{entry_id}", status_code=204)
-def remove_from_library(entry_id: int, user: CurrentUser, session: Session = Depends(get_session)):
+def own_entry(session: Session, user_id: int, entry_id: int) -> BookshelfEntry:
     entry = session.get(BookshelfEntry, entry_id)
     # Someone else's book answers the same as a missing one, so ids can't be probed.
-    if entry is None or entry.owner_id != user.id:
+    if entry is None or entry.owner_id != user_id:
         raise HTTPException(404, "That book isn't in your library")
+    return entry
+
+
+@router.patch("/{entry_id}")
+def update_entry(entry_id: int, body: UpdateEntryRequest, user: CurrentUser, session: Session = Depends(get_session)) -> LibraryItemOut:
+    entry = own_entry(session, user.id, entry_id)
+    entry.reading_progress = body.reading_progress
+    session.commit()
+    session.refresh(entry)
+    return to_items(session, [entry])[0]
+
+
+@router.delete("/{entry_id}", status_code=204)
+def remove_from_library(entry_id: int, user: CurrentUser, session: Session = Depends(get_session)):
+    entry = own_entry(session, user.id, entry_id)
     # Unlink scan items, as clear_library does, so the scan can be confirmed again.
     session.exec(update(ScanItem).where(ScanItem.bookshelf_entry_id == entry.id).values(bookshelf_entry_id=None))
     custom_id = entry.custom_book_id
@@ -141,19 +169,32 @@ def remove_from_library(entry_id: int, user: CurrentUser, session: Session = Dep
     session.commit()
 
 
+def authors_by_book(session: Session, book_ids: list[int]) -> dict[int, list[str]]:
+    """Author names for each book, in one query."""
+    authors_of: dict[int, list[str]] = {}
+    if book_ids:
+        rows = session.exec(select(BookAuthor.book_id, Author).join(Author, Author.id == BookAuthor.author_id).where(BookAuthor.book_id.in_(book_ids))).all()
+        for book_id, author in rows:
+            authors_of.setdefault(book_id, []).append(author_name(author))
+    return authors_of
+
+
 def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryItemOut]:
-    """Any number of entries in four queries: every statement is a round trip to the
+    """Any number of entries in five queries: every statement is a round trip to the
     hosted database, so nothing here is fetched per book."""
+    entry_ids = [e.id for e in entries]
+    # Entries that came in through an Audible import are the user's digital books.
+    digital_ids = set(session.exec(
+        select(ScanItem.bookshelf_entry_id).join(Scan, Scan.id == ScanItem.scan_id)
+        .where(ScanItem.bookshelf_entry_id.in_(entry_ids), Scan.source == "audible")
+    ).all()) if entry_ids else set()
     book_ids = [e.book_id for e in entries if e.book_id is not None]
     custom_ids = [e.custom_book_id for e in entries if e.custom_book_id is not None]
 
     books: dict[int, Book] = {}
-    authors_of: dict[int, list[str]] = {}
     if book_ids:
         books = {b.id: b for b in session.exec(select(Book).where(Book.id.in_(book_ids))).all()}
-        rows = session.exec(select(BookAuthor.book_id, Author).join(Author, Author.id == BookAuthor.author_id).where(BookAuthor.book_id.in_(book_ids))).all()
-        for book_id, author in rows:
-            authors_of.setdefault(book_id, []).append(author_name(author))
+    authors_of = authors_by_book(session, book_ids)
     customs: dict[int, CustomBook] = {}
     if custom_ids:
         customs = {c.id: c for c in session.exec(select(CustomBook).where(CustomBook.id.in_(custom_ids))).all()}
@@ -172,6 +213,7 @@ def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryIte
                 cover_url=cover_url(book.cover_id) if book.cover_id else None,
                 open_library_key=book.open_library_key,
                 custom=False,
+                digital=entry.id in digital_ids,
                 reading_progress=progress_value(entry),
                 added_at=entry.created_at,
             ))
@@ -187,6 +229,7 @@ def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryIte
                 cover_url=None,
                 open_library_key=None,
                 custom=True,
+                digital=entry.id in digital_ids,
                 reading_progress=progress_value(entry),
                 added_at=entry.created_at,
             ))
