@@ -43,3 +43,25 @@ migrate-prod:
         exit 1
     fi
     DATABASE_URL="$(python3 -c 'from dotenv import dotenv_values; print(dotenv_values(".env.production.local")["DATABASE_URL"])')" alembic upgrade head
+
+# Import the recommender's catalog (about 10,000 books) into the local database, so every
+# pick has a book page to open. Safe to rerun; needed once after `db-reset`.
+recommender-load: migrate
+    python3 -m recommender.cli load-catalog
+
+# The same for the production database, after `migrate-prod`.
+[confirm("Import the recommender's catalog into the PRODUCTION database? (y/N)")]
+recommender-load-prod:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -f .env.production.local ]; then
+        echo "Missing .env.production.local; run: vercel env pull --environment=production .env.production.local" >&2
+        exit 1
+    fi
+    DATABASE_URL="$(python3 -c 'from dotenv import dotenv_values; print(dotenv_values(".env.production.local")["DATABASE_URL"])')" python3 -m recommender.cli load-catalog
+
+# Retrain the recommender's book vectors from the public ratings (recommender/training/README.md).
+# PyTorch is not a backend dependency: this borrows it from nixpkgs, with ROCm for an AMD GPU.
+train-recommender:
+    python3 -m recommender.cli download
+    nix shell --impure --expr '(builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux.python313.withPackages (ps: [ ps.torchWithRocm ps.numpy ])' -c python -m recommender.training.train

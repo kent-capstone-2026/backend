@@ -177,3 +177,17 @@ def shelf_search(monkeypatch):
     monkeypatch.setattr(matching, "search_text", fake.text)
     monkeypatch.setattr(matching, "search_isbn", fake.isbn)
     return fake
+
+
+@pytest.fixture
+def tiny_model(monkeypatch):
+    """Stands in for the trained book vectors: eight books with four numbers each, small
+    enough to reason about. Books 1-4 share one taste and books 5-8 another."""
+    from recommender import model as trained
+
+    keys = [f"/works/OLREC{n}W" for n in range(1, 9)]
+    first, second = [2.0, 0.0, 0.4, 0.0], [0.0, 2.0, 0.0, 0.4]
+    vectors = [[v + 0.05 * n for v in (first if n < 4 else second)] for n in range(8)]
+    model = trained.build(keys, vectors, vectors, likes=[10, 80, 30, 40, 70, 60, 50, 20], authors=[f"OLAUTHOR{n}A" for n in range(8)])
+    monkeypatch.setattr(trained, "load", lambda: model)
+    return model

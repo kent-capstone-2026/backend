@@ -19,6 +19,7 @@ from book_page import router as book_page_router
 from trivia import router as trivia_router
 from library import router as library_router
 from open_library import cover_url, search_isbn
+from recommender.routes import router as recommender_router
 from scans.routes import router as scans_router
 from settings import settings
 
@@ -55,6 +56,7 @@ app.include_router(library_router)
 app.include_router(audible_router)
 app.include_router(book_page_router)
 app.include_router(trivia_router)
+app.include_router(recommender_router)
 
 
 class BookOut(BaseModel):

@@ -446,3 +446,12 @@ class PostComment(SQLModel, table=True):
     parent_id: uuid.UUID | None = Field(default=None, foreign_key="postcomment.id", ondelete="CASCADE")
     text: str
     created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class DismissedPick(SQLModel, table=True):
+    """A recommended book a reader answered "Not for me". It is never recommended to them
+    again, and it counts as a book they would not pick up (recommender/signals.py)."""
+
+    user_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, ondelete="CASCADE")
+    book_id: int = Field(foreign_key="book.id", primary_key=True)
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())

@@ -101,6 +101,21 @@ class Settings:
     scan_history_ttl_days: int = int(os.environ.get("SCAN_HISTORY_TTL_DAYS", "30"))
     scan_max_upload_mb: int = int(os.environ.get("SCAN_MAX_UPLOAD_MB", "15"))
     scan_max_photos: int = int(os.environ.get("SCAN_MAX_PHOTOS", "6"))
+    # Recommendations (recommender/). How far ranking leans toward "would pick it up" over
+    # "would enjoy it" (scoring.blend), how many catalog books a shelf needs before picks are
+    # personal, and how a reader's vector is fitted (scoring.fit_reader). Passes and rate were
+    # chosen on held-out readers; see recommender/training/README.md before changing them.
+    recommender_lean: float = float(os.environ.get("RECOMMENDER_LEAN", "0.5"))
+    recommender_min_books: int = int(os.environ.get("RECOMMENDER_MIN_BOOKS", "5"))
+    recommender_passes: int = int(os.environ.get("RECOMMENDER_PASSES", "5"))
+    recommender_rate: float = float(os.environ.get("RECOMMENDER_RATE", "0.03"))
+    # How many fits are averaged into a reader's vector. One fit alone depends on its random
+    # guesses enough to reshuffle the picks; each extra fit costs a few milliseconds.
+    recommender_fits: int = int(os.environ.get("RECOMMENDER_FITS", "8"))
+    # How much of the typical reader's taste is taken out of a reader's vector before ranking
+    # (scoring.own_taste): 0 ranks on the whole vector and gives everyone the same bestsellers,
+    # 1 ranks only on how the reader differs. Chosen on held-out readers (training/README.md).
+    recommender_own_taste: float = float(os.environ.get("RECOMMENDER_OWN_TASTE", "0.5"))
     # Vercel Blob holds the photos while a scan is reviewed. The SDK reads BLOB_READ_WRITE_TOKEN
     # itself; BLOB_ACCESS must match the store ("private" or "public").
     blob_token: str = os.environ.get("BLOB_READ_WRITE_TOKEN", "")
