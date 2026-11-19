@@ -113,3 +113,25 @@ def test_an_unknown_book_is_not_found(client):
 
 def test_a_book_page_needs_a_signed_in_user(anon_client):
     assert anon_client.get("/books/works/OL893414W").status_code == 401
+
+
+# Reopening a book must not wait on Open Library again while its details are cached.
+def test_reopening_a_book_uses_cached_details(client, open_library, works):
+    import_dune(client, open_library)
+    first = client.get("/books/works/OL893414W").json()
+    works.error = httpx.ConnectError("down")
+
+    second = client.get("/books/works/OL893414W").json()
+
+    assert second["description"] == first["description"] == "A desert planet."
+    assert second["subjects"] == first["subjects"]
+
+
+# A failed lookup must not hide details after Open Library recovers.
+def test_failed_work_lookup_is_not_cached(client, open_library, works):
+    import_dune(client, open_library)
+    works.error = httpx.ConnectError("down")
+    assert client.get("/books/works/OL893414W").json()["description"] is None
+    works.error = None
+
+    assert client.get("/books/works/OL893414W").json()["description"] == "A desert planet."
