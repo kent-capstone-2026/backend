@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from auth.deps import CurrentUser
+from books import cached_search
 from database import get_session
 from library import LibraryItemOut, authors_by_book, to_items
 from models import Book, BookshelfEntry
@@ -89,7 +90,7 @@ def book_page(work_id: str, user: CurrentUser, session: Session = Depends(get_se
 
     # The page still works without a description, so an Open Library outage only hides it.
     try:
-        work = work_details(key)
+        work = cached_search(session, f"work:{key}", lambda: [work_details(key)])[0]
     except httpx.HTTPError:
         work = {}
 
