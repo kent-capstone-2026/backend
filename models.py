@@ -1,7 +1,7 @@
 from datetime import date, datetime, timezone
 from enum import Enum
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, LargeBinary, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -303,3 +303,23 @@ class AudibleLink(SQLModel, table=True):
     device_serial: str
     code_verifier: str
     created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class UserProfile(SQLModel, table=True):
+    user_id: int = Field(primary_key=True, foreign_key="user.id")
+    name: str
+    username: str | None = Field(default=None, unique=True, index=True)
+    bio: str = ""
+    title: str = ""
+    avatar_tone: str = "clay"
+    banner: str = "#4A6530"
+
+
+class ProfilePhoto(SQLModel, table=True):
+    user_id: int = Field(primary_key=True, foreign_key="user.id")
+    digest: str
+    jpeg: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+
+
+class Favourite(SQLModel, table=True):
+    entry_id: int = Field(primary_key=True, foreign_key="bookshelfentry.id", ondelete="CASCADE")

@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlmodel import Session
 
 import mail
+from profiles import router as profile_router
 import storage
 from auth.middleware import RequireAuthMiddleware
 from auth.routes import router as auth_router
@@ -44,6 +45,7 @@ app.add_middleware(
     allow_headers=["Content-Type", "Authorization"],
 )
 
+app.include_router(profile_router)
 app.include_router(auth_router)
 app.include_router(scans_router)
 app.include_router(library_router)
