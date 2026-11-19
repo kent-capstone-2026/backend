@@ -49,6 +49,25 @@ alembic revision --autogenerate -m "..."   # after changing models.py; review th
 With SQLite (no `DATABASE_URL`) tables are created on startup and there are no migrations,
 so delete `database.db` when the models change.
 
+## Community
+
+Community endpoints require authentication. `GET /community/posts` returns the latest
+100 public posts; `POST /community/posts` creates a text or passage post (up to 500
+characters). Use `PUT` or `DELETE` on `/community/posts/{id}/like` and `GET` or `POST`
+on `/community/posts/{id}/comments` for reactions and comments. The comments endpoint
+returns up to 200 comments.
+
+`GET /community/readers` returns up to 200 other readers, with the caller's follow and
+friendship status. `PUT`/`DELETE /community/following/{user_id}` follows or unfollows.
+`POST /community/friends/{user_id}` sends a request, `PUT` accepts an incoming request,
+and `DELETE` cancels, declines, or removes the relationship. Friendship requires the
+recipient's acceptance. Community profiles and posts are visible to signed-in users.
+
+`GET /community/groups` lists up to 200 public groups; `POST /community/groups` creates
+one and joins its creator. `PUT`/`DELETE /community/groups/{id}/membership` joins or
+leaves. Group matching, private groups, reading progress, photo posts and polls are not
+implemented.
+
 ## Auth
 
 Sign-in is "Sign in with Google" and "Sign in with Apple". The app gets an ID token from the

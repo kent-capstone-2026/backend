@@ -119,6 +119,51 @@ class UserRole(SQLModel, table=True):
     role: str = Field(primary_key=True)
 
 
+class CommunityPost(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    author_id: int = Field(foreign_key="user.id", index=True)
+    text: str
+    kind: str = "text"
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class CommunityLike(SQLModel, table=True):
+    post_id: int = Field(foreign_key="communitypost.id", primary_key=True)
+    user_id: int = Field(foreign_key="user.id", primary_key=True)
+
+
+class CommunityComment(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    post_id: int = Field(foreign_key="communitypost.id", index=True)
+    author_id: int = Field(foreign_key="user.id")
+    text: str
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class CommunityFollow(SQLModel, table=True):
+    follower_id: int = Field(foreign_key="user.id", primary_key=True)
+    followed_id: int = Field(foreign_key="user.id", primary_key=True)
+
+
+class CommunityFriendship(SQLModel, table=True):
+    user_low_id: int = Field(foreign_key="user.id", primary_key=True)
+    user_high_id: int = Field(foreign_key="user.id", primary_key=True)
+    requester_id: int = Field(foreign_key="user.id")
+    accepted: bool = False
+
+
+class CommunityGroup(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    name: str
+    creator_id: int = Field(foreign_key="user.id")
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class CommunityGroupMember(SQLModel, table=True):
+    group_id: int = Field(foreign_key="communitygroup.id", primary_key=True)
+    user_id: int = Field(foreign_key="user.id", primary_key=True)
+
+
 class Author(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     first_name: str
