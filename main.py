@@ -17,6 +17,7 @@ from book_page import router as book_page_router
 from community import router as community_router
 from library import router as library_router
 from open_library import cover_url, search_isbn
+from profiles import router as profile_router
 from scans.routes import router as scans_router
 from settings import settings
 
@@ -51,6 +52,7 @@ app.include_router(library_router)
 app.include_router(audible_router)
 app.include_router(book_page_router)
 app.include_router(community_router)
+app.include_router(profile_router)
 
 
 class BookOut(BaseModel):

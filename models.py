@@ -1,7 +1,7 @@
 from datetime import date, datetime, timezone
 from enum import Enum
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, LargeBinary, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -54,6 +54,26 @@ class User(SQLModel, table=True):
     last_name: str | None = None
     avatar_url: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
+
+
+class UserProfile(SQLModel, table=True):
+    user_id: int = Field(foreign_key="user.id", primary_key=True)
+    name: str
+    username: str | None = Field(default=None, unique=True, index=True)
+    bio: str = ""
+    title: str = ""
+    avatar_tone: str = "clay"
+    banner: str = "#4A6530"
+
+
+class ProfilePhoto(SQLModel, table=True):
+    user_id: int = Field(foreign_key="user.id", primary_key=True)
+    digest: str
+    jpeg: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+
+
+class Favourite(SQLModel, table=True):
+    entry_id: int = Field(foreign_key="bookshelfentry.id", primary_key=True, ondelete="CASCADE")
 
 
 class UserIdentity(SQLModel, table=True):

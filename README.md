@@ -68,6 +68,10 @@ one and joins its creator. `PUT`/`DELETE /community/groups/{id}/membership` join
 leaves. Group matching, private groups, reading progress, photo posts and polls are not
 implemented.
 
+Profile settings are available with `GET` and `PUT` on `/profile`; `PUT` and `DELETE`
+on `/profile/photo` manage the profile photo. Photo URLs are public, immutable image
+URLs so community avatars can be displayed without sending authentication headers.
+
 ## Auth
 
 Sign-in is "Sign in with Google" and "Sign in with Apple". The app gets an ID token from the

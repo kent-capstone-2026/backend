@@ -2,6 +2,8 @@
 the short public list. New endpoints are therefore protected without remembering to
 add a dependency."""
 
+import re
+
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -19,7 +21,8 @@ def is_public(path: str) -> bool:
 class RequireAuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         # CORS preflights carry no credentials and must always get through.
-        if request.method == "OPTIONS" or is_public(request.url.path):
+        if (request.method == "OPTIONS" or is_public(request.url.path)
+                or (request.method == "GET" and re.fullmatch(r"/profile/photos/\d+/[0-9a-f]{64}\.jpg", request.url.path))):
             return await call_next(request)
         user_id = user_id_from_request(request)
         if user_id is None:
