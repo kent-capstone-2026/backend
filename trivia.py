@@ -2,8 +2,8 @@
 per round and a streak for playing every day.
 
     GET  /trivia                          today's rounds, the user's streak and this week
-    POST /trivia/rounds/{id}/play         start or resume a round; the current question
-    POST /trivia/rounds/{id}/answer       answer the current question (null = time ran out)
+    POST /trivia/rounds/{id}/play         show the next question and start its clock
+    POST /trivia/rounds/{id}/answer       answer the shown question (null = time ran out)
     GET  /trivia/rounds/{id}/standings    the round's leaderboard
 
 The server times every question and scores it, so answers can't be faked from the app.
@@ -228,7 +228,8 @@ def round_out(session: Session, round_: TriviaRound, attempt: TriviaAttempt | No
 def play_out(session: Session, round_: TriviaRound, attempt: TriviaAttempt) -> PlayOut:
     questions = questions_of(round_)
     question = None
-    if not attempt.finished_at and attempt.question_index < len(questions):
+    # A question is only sent once its clock is running, so it can't be read for free.
+    if not attempt.finished_at and attempt.question_started_at and attempt.question_index < len(questions):
         q = questions[attempt.question_index]
         question = QuestionOut(index=attempt.question_index, text=q["question"], options=q["options"], seconds=SECONDS_PER_QUESTION)
     return PlayOut(
@@ -303,8 +304,9 @@ def trivia_home(user: CurrentUser, session: Session = Depends(get_session)) -> T
 
 @router.post("/rounds/{round_id}/play")
 def play(round_id: int, user: CurrentUser, session: Session = Depends(get_session)) -> PlayOut:
-    """Start the round, or pick it up where the user left it. The current question's clock
-    keeps running while they're away, so leaving and coming back doesn't buy time."""
+    """Show the next question and start its clock; the app calls this for each question.
+    A question already on screen keeps its clock, so leaving and coming back doesn't buy
+    time. Between questions no clock runs, so reading the last answer's result costs nothing."""
     round_ = get_round(session, round_id)
     attempt = attempt_of(session, round_id, user.id)
     if attempt and attempt.finished_at:
@@ -322,6 +324,10 @@ def play(round_id: int, user: CurrentUser, session: Session = Depends(get_sessio
             session.rollback()
             attempt = attempt_of(session, round_id, user.id)
         session.refresh(attempt)
+    elif attempt.question_started_at is None:
+        attempt.question_started_at = now()
+        session.commit()
+        session.refresh(attempt)
     return play_out(session, round_, attempt)
 
 
@@ -335,14 +341,15 @@ def answer(round_id: int, body: AnswerIn, user: CurrentUser, session: Session = 
         raise HTTPException(409, "You've already finished this round")
     if round_.day != today():
         raise HTTPException(409, "This round has closed")
+    if attempt.question_started_at is None:
+        raise HTTPException(409, "Open the next question first")
 
     questions = questions_of(round_)
     q = questions[attempt.question_index]
     if body.choice is not None and not 0 <= body.choice < len(q["options"]):
         raise HTTPException(422, "No such option")
 
-    started = as_utc(attempt.question_started_at) if attempt.question_started_at else now()
-    elapsed = (now() - started).total_seconds()
+    elapsed = (now() - as_utc(attempt.question_started_at)).total_seconds()
     timed_out = body.choice is None or elapsed > SECONDS_PER_QUESTION + GRACE_SECONDS
     correct = not timed_out and body.choice == q["answer"]
     seconds_left = max(0, SECONDS_PER_QUESTION - int(elapsed))
@@ -353,11 +360,10 @@ def answer(round_id: int, body: AnswerIn, user: CurrentUser, session: Session = 
     attempt.score += points
     attempt.correct += int(correct)
     attempt.question_index += 1
+    # The next question's clock starts when the app asks for it (play).
+    attempt.question_started_at = None
     if attempt.question_index >= len(questions):
         attempt.finished_at = now()
-        attempt.question_started_at = None
-    else:
-        attempt.question_started_at = now()
     session.commit()
     session.refresh(attempt)
 

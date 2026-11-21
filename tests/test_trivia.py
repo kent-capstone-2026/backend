@@ -53,8 +53,8 @@ def first_round(client):
 
 def play_all(client, session, clock, *, right=True, seconds=1):
     round_ = first_round(client)
-    client.post(f"/trivia/rounds/{round_['id']}/play")
     for correct in answer_key(round_["id"], session):
+        client.post(f"/trivia/rounds/{round_['id']}/play")
         clock.tick(seconds)
         choice = correct if right else (correct + 1) % 4
         result = client.post(f"/trivia/rounds/{round_['id']}/answer", json={"choice": choice}).json()
@@ -128,13 +128,14 @@ def test_a_fast_right_answer_scores_more_than_a_slow_one(client, session, clock)
 
     clock.tick(2)
     fast = client.post(f"/trivia/rounds/{round_['id']}/answer", json={"choice": key[0]}).json()
+    client.post(f"/trivia/rounds/{round_['id']}/play")
     clock.tick(12)
     slow = client.post(f"/trivia/rounds/{round_['id']}/answer", json={"choice": key[1]}).json()
 
     assert fast["correct"] and fast["points"] == 40 + 4 * 13
     assert slow["correct"] and slow["points"] == 40 + 4 * 3
     assert slow["play"]["score"] == fast["points"] + slow["points"]
-    assert slow["play"]["question"]["index"] == 2
+    assert slow["play"]["answered"] == 2
 
 
 def test_a_wrong_answer_scores_nothing_and_reveals_the_right_one(client, session, clock):
@@ -158,6 +159,7 @@ def test_running_out_of_time_scores_nothing(client, session, clock):
     assert result["timed_out"] and result["points"] == 0
 
     # A right answer sent after the clock (plus grace) also counts as too late.
+    client.post(f"/trivia/rounds/{round_['id']}/play")
     clock.tick(trivia.SECONDS_PER_QUESTION + trivia.GRACE_SECONDS + 1)
     right = answer_key(round_["id"], session)[1]
     late = client.post(f"/trivia/rounds/{round_['id']}/answer", json={"choice": right}).json()
@@ -305,3 +307,22 @@ def test_streaks_counting():
 
 def test_trivia_needs_a_signed_in_user(anon_client):
     assert anon_client.get("/trivia").status_code == 401
+
+
+# Reading the result of one answer must not eat into the next question's time.
+def test_the_next_clock_starts_when_the_next_question_is_shown(client, session, clock):
+    round_ = first_round(client)
+    client.post(f"/trivia/rounds/{round_['id']}/play")
+    key = answer_key(round_["id"], session)
+    result = client.post(f"/trivia/rounds/{round_['id']}/answer", json={"choice": key[0]}).json()
+
+    # The next question isn't revealed with the result, so it can't be read for free...
+    assert result["play"]["question"] is None
+    clock.tick(60)
+    # ...and answering it without showing it first is refused.
+    assert client.post(f"/trivia/rounds/{round_['id']}/answer", json={"choice": key[1]}).status_code == 409
+
+    shown = client.post(f"/trivia/rounds/{round_['id']}/play").json()
+    assert shown["question"]["index"] == 1
+    clock.tick(1)
+    assert client.post(f"/trivia/rounds/{round_['id']}/answer", json={"choice": key[1]}).json()["points"] == 40 + 4 * 14
