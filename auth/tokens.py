@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -28,7 +29,7 @@ def _secret() -> str:
     return settings.auth_secret
 
 
-def create_access_token(user_id: int) -> str:
+def create_access_token(user_id: uuid.UUID) -> str:
     now = utcnow()
     claims = {
         "sub": str(user_id),
@@ -39,7 +40,7 @@ def create_access_token(user_id: int) -> str:
     return jwt.encode(claims, _secret(), algorithm=ALGORITHM)
 
 
-def user_id_from_access_token(token: str) -> int | None:
+def user_id_from_access_token(token: str) -> uuid.UUID | None:
     """The user id inside a valid, unexpired access token, else None."""
     try:
         claims = jwt.decode(
@@ -50,8 +51,10 @@ def user_id_from_access_token(token: str) -> int | None:
     if claims.get("type") != "access":
         return None
     try:
-        return int(claims["sub"])
-    except (TypeError, ValueError):
+        return uuid.UUID(claims["sub"])
+    except (TypeError, ValueError, AttributeError):
+        # Includes tokens from before user ids were UUIDs ("sub": "42"): the app gets a 401
+        # and swaps its refresh token for a new access token, so nobody is signed out.
         return None
 
 
@@ -103,7 +106,7 @@ def revoke_refresh_token(session: Session, raw: str) -> None:
         session.commit()
 
 
-def revoke_all_for_user(session: Session, user_id: int) -> None:
+def revoke_all_for_user(session: Session, user_id: uuid.UUID) -> None:
     rows = session.exec(
         select(RefreshToken).where(RefreshToken.user_id == user_id, RefreshToken.revoked_at.is_(None))  # type: ignore[union-attr]
     ).all()

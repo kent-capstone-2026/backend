@@ -1,3 +1,4 @@
+import uuid
 from hashlib import sha256
 from io import BytesIO
 from typing import Literal
@@ -116,7 +117,7 @@ def remove_photo(user: CurrentUser, session: Session = Depends(get_session)):
 
 
 @router.get("/photos/{user_id}/{digest}.jpg")
-def get_photo(user_id: int, digest: str, session: Session = Depends(get_session)) -> Response:
+def get_photo(user_id: uuid.UUID, digest: str, session: Session = Depends(get_session)) -> Response:
     photo = session.get(ProfilePhoto, user_id)
     if photo is None or photo.digest != digest:
         raise HTTPException(404, "Photo not found")

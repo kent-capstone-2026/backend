@@ -8,7 +8,7 @@ to match the SQLModel tables in models.py.
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import engine_from_config, pool
+from sqlalchemy import engine_from_config, pool, text
 from sqlmodel import SQLModel
 
 import models  # noqa: F401  (importing registers every table on SQLModel.metadata)
@@ -23,6 +23,9 @@ if config.config_file_name is not None:
 
 target_metadata = SQLModel.metadata
 
+# Any constant works; it only has to be the same for every migration run.
+MIGRATION_LOCK = 7_413_590_021
+
 
 def run_migrations_offline() -> None:
     """Emit SQL to stdout instead of touching a database."""
@@ -31,7 +34,6 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
-        render_as_batch=settings.database_url.startswith("sqlite"),
     )
     with context.begin_transaction():
         context.run_migrations()
@@ -47,10 +49,12 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
-            # SQLite can't ALTER most things; batch mode rebuilds the table instead.
-            render_as_batch=settings.database_url.startswith("sqlite"),
         )
         with context.begin_transaction():
+            # Two migrations at once (the API and the worker starting together, or two
+            # people migrating production) would both try to apply the same revisions.
+            # This lock makes the second wait, then find nothing left to do.
+            connection.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": MIGRATION_LOCK})
             context.run_migrations()
 
 

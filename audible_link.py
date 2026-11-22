@@ -106,7 +106,7 @@ def decrypt_auth(blob: str) -> dict[str, Any]:
 # --- Linking ------------------------------------------------------------------------------------
 
 
-def start_link(session: Session, user_id: int, country_code: str) -> tuple[str, str]:
+def start_link(session: Session, user_id: uuid.UUID, country_code: str) -> tuple[str, str]:
     """Build the Amazon sign-in URL. Returns (state, login_url); the app must bring the
     redirect URL back with the same state."""
     country_code = country_code.lower()
@@ -139,7 +139,7 @@ def code_from_redirect(redirect_url: str) -> str:
     return codes[0]
 
 
-def complete_link(session: Session, user_id: int, state: str, redirect_url: str) -> AudibleAccount:
+def complete_link(session: Session, user_id: uuid.UUID, state: str, redirect_url: str) -> AudibleAccount:
     """Exchange the code from Amazon's redirect for device tokens and store them."""
     link = session.get(AudibleLink, state)
     if link is None or link.user_id != user_id:
@@ -271,7 +271,7 @@ def to_extraction(items: list[dict[str, Any]]) -> Extraction:
     return Extraction(books=books, photo_notes=note)
 
 
-def import_library(user_id: int) -> tuple[Extraction, dict[str, Any]]:
+def import_library(user_id: uuid.UUID) -> tuple[Extraction, dict[str, Any]]:
     """The worker's reading stage for an Audible scan: fetch the library instead of running
     the vision model. Raises ExtractionError when the account is gone or Audible refuses."""
     from database import engine  # late import: the worker and the API share this module

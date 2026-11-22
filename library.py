@@ -7,6 +7,7 @@
     DELETE /library/{id}    take one book off the shelf
     DELETE /library         empty the shelf (demo convenience; imported books and authors stay)"""
 
+import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -144,7 +145,7 @@ def add_custom_book(body: AddCustomBookRequest, user: CurrentUser, session: Sess
     return to_items(session, [entry])[0]
 
 
-def own_entry(session: Session, user_id: int, entry_id: int) -> BookshelfEntry:
+def own_entry(session: Session, user_id: uuid.UUID, entry_id: int) -> BookshelfEntry:
     entry = session.get(BookshelfEntry, entry_id)
     # Someone else's book answers the same as a missing one, so ids can't be probed.
     if entry is None or entry.owner_id != user_id:

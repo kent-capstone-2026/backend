@@ -216,7 +216,7 @@ def scan_out(session: Session, scan: Scan) -> ScanOut:
     )
 
 
-def owned_scan(session: Session, scan_id: str, user_id: int) -> Scan:
+def owned_scan(session: Session, scan_id: str, user_id: uuid.UUID) -> Scan:
     scan = session.get(Scan, scan_id)
     if scan is None or scan.owner_id != user_id:
         raise HTTPException(404, "Scan not found")

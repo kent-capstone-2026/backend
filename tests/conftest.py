@@ -1,16 +1,22 @@
 import os
-import tempfile
 from pathlib import Path
 
-# database.py reads this when it is first imported, so set it before anything
-# below. Tests always get their own file and never touch the real database.
-test_db = Path(tempfile.mkdtemp()) / "test.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{test_db.as_posix()}"
+# database.py reads this when it is first imported, so set it before anything below.
+# Tests always use their own database (bettereads_test, in the same local Postgres as the
+# development one, created on first use) and never touch a real one, even when
+# DATABASE_URL is set.
+os.environ["DATABASE_URL"] = os.environ.get(
+    "TEST_DATABASE_URL", "postgresql://bettereads:bettereads@localhost:5433/bettereads_test"
+)
 os.environ["AUTH_SECRET"] = "test-secret-not-for-production-at-least-32-bytes-long"
 os.environ["AUTH_DEV_LOGIN"] = "false"
 
 import pytest  # noqa: E402
+from alembic import command  # noqa: E402
+from alembic.config import Config  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import create_engine, make_url, text  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 from sqlmodel import Session, SQLModel  # noqa: E402
 
 import books  # noqa: E402
@@ -20,6 +26,38 @@ import models  # noqa: E402  (importing registers the tables)
 import storage  # noqa: E402
 from auth import tokens  # noqa: E402
 from scans import matching  # noqa: E402
+
+ALEMBIC_DIR = Path(__file__).resolve().parent.parent / "alembic"
+
+
+def alembic_config() -> Config:
+    # No alembic.ini, so env.py leaves pytest's logging alone.
+    config = Config()
+    config.set_main_option("script_location", str(ALEMBIC_DIR))
+    return config
+
+
+def create_test_database() -> None:
+    url = make_url(database.engine_url(os.environ["DATABASE_URL"]))
+    admin = create_engine(url.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    try:
+        with admin.connect() as conn:
+            if not conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": url.database}).first():
+                conn.execute(text(f'CREATE DATABASE "{url.database}"'))
+    except OperationalError as e:
+        pytest.exit(f"Can't reach the test database at {url.render_as_string()}; start it with `just db`.\n{e}", returncode=1)
+    finally:
+        admin.dispose()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def migrated_database():
+    """Build the test database the way production is built: by running every migration."""
+    create_test_database()
+    with database.engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE"))
+        conn.execute(text("CREATE SCHEMA public"))
+    command.upgrade(alembic_config(), "head")
 
 
 class FakeOpenLibrary:
@@ -39,8 +77,10 @@ class FakeOpenLibrary:
 
 @pytest.fixture(autouse=True)
 def fresh_database():
-    SQLModel.metadata.drop_all(database.engine)
-    SQLModel.metadata.create_all(database.engine)
+    """Every test starts with empty tables and ids counting from 1 again."""
+    tables = ", ".join(f'"{table.name}"' for table in SQLModel.metadata.sorted_tables)
+    with database.engine.begin() as conn:
+        conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture(autouse=True)

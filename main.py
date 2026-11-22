@@ -12,9 +12,10 @@ import storage
 from auth.middleware import RequireAuthMiddleware
 from auth.routes import router as auth_router
 from books import save_book, search
-from database import create_db_and_tables, get_session
+from database import engine, get_session
 from audible_routes import router as audible_router
 from book_page import router as book_page_router
+from trivia import router as trivia_router
 from library import router as library_router
 from open_library import cover_url, search_isbn
 from scans.routes import router as scans_router
@@ -25,7 +26,7 @@ from settings import settings
 async def lifespan(_app: FastAPI):
     if not settings.auth_secret:
         raise RuntimeError("AUTH_SECRET is not set; see backend/.env.example")
-    create_db_and_tables()
+    print(f"Database: {engine.url.render_as_string(hide_password=True)}", flush=True)
     # Settings are read once at startup; after editing .env.local the server must be restarted.
     print(f"Mail: {mail.describe()}", flush=True)
     print(f"Scans: model {settings.scan_model}, photo storage {'configured' if storage.configured() else 'NOT configured'} (run worker.py to process them)", flush=True)
@@ -51,6 +52,7 @@ app.include_router(scans_router)
 app.include_router(library_router)
 app.include_router(audible_router)
 app.include_router(book_page_router)
+app.include_router(trivia_router)
 
 
 class BookOut(BaseModel):
