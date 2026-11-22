@@ -307,3 +307,39 @@ class AudibleLink(SQLModel, table=True):
     device_serial: str
     code_verifier: str
     created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class TriviaRound(SQLModel, table=True):
+    """One themed round of the daily trivia. Every day gets a few, created the first time
+    anyone opens the games page (trivia.py); everyone plays the same questions."""
+
+    __table_args__ = (UniqueConstraint("day", "topic"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    # The UTC day the round is open on; it closes at the next UTC midnight.
+    day: date = Field(index=True)
+    # A key of trivia_bank.TOPICS.
+    topic: str
+    # trivia_bank question ids, in the order they are asked.
+    question_ids: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+
+
+class TriviaAttempt(SQLModel, table=True):
+    """One user playing one round. The server times each question and scores the answers,
+    so the app can't claim a faster answer than it gave."""
+
+    __table_args__ = (UniqueConstraint("round_id", "user_id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    round_id: int = Field(foreign_key="triviaround.id", index=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", index=True)
+    # Index of the question being answered; equals the question count once finished.
+    question_index: int = 0
+    # When the current question was shown, so its answer can be timed.
+    question_started_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+    # One {"choice", "correct", "points"} per answered question.
+    answers: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
+    score: int = 0
+    correct: int = 0
+    started_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+    finished_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
