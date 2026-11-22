@@ -64,20 +64,27 @@ def test_you_cant_follow_yourself_or_nobody(client, user):
     assert client.put("/community/follows/01a20504-3ce2-7dbd-b736-de27bc0d5907").status_code == 404
 
 
-def test_friends_show_what_they_are_reading(client, user, session):
+# What a friend is reading is theirs to share: hidden until they turn sharing on.
+def test_friends_show_what_they_are_reading_only_when_they_share_it(client, user, session):
     maya, maya_client = sign_in(session, "maya@example.com", "Maya")
     client.put(f"/community/follows/{maya.id}")
     maya_client.put(f"/community/follows/{user.id}")
     finished, reading = add_book(session, "/works/OL1W", "Dune"), add_book(session, "/works/OL2W", "Piranesi")
     session.add_all([
         BookshelfEntry(owner_id=maya.id, book_id=finished.id, reading_progress=ReadingProgress.DONE),
-        BookshelfEntry(owner_id=maya.id, book_id=reading.id, reading_progress=ReadingProgress.HALFWAY),
+        BookshelfEntry(owner_id=maya.id, book_id=reading.id, reading_progress=ReadingProgress.HALFWAY, progress_percent=40),
     ])
     session.commit()
 
     [friend] = client.get("/community/friends").json()
+    assert friend["reading_shared"] is False and friend["reading"] is None
+
+    settings = {"name": "Maya", "username": "maya", "share_reading": True}
+    assert maya_client.put("/profile", json=settings).status_code == 200
+    [friend] = client.get("/community/friends").json()
+    assert friend["reading_shared"] is True
     assert friend["reading"]["book_name"] == "Piranesi"
-    assert friend["reading"]["reading_progress"] == "halfway"
+    assert friend["reading"]["reading_progress"] == "halfway" and friend["reading"]["progress_percent"] == 40
 
 
 # --- Readers and names -------------------------------------------------------------------------

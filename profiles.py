@@ -24,6 +24,8 @@ class ProfileSettings(BaseModel):
     title: Literal["", "Night owl", "Classics devotee", "Trivia champ", "Shelf builder", "Nature nerd"] = ""
     avatar_tone: Literal["moss", "clay", "ochre", "slate", "berry"] = "clay"
     banner: Literal["#4A6530", "#B85A33", "#E3B552", "#4E7278", "#7D4656", "#2F2821"] = "#4A6530"
+    # Friends see the book you're on only when this is on.
+    share_reading: bool = False
 
     @field_validator("name")
     @classmethod
@@ -45,6 +47,7 @@ class ProfileOut(BaseModel):
     title: str
     avatar_tone: str
     banner: str
+    share_reading: bool
     photo: str | None
 
 
@@ -57,6 +60,7 @@ def profile_out(session: Session, user: User) -> ProfileOut:
         bio=profile.bio if profile else "", title=profile.title if profile else "",
         avatar_tone=profile.avatar_tone if profile else "clay",
         banner=profile.banner if profile else "#4A6530",
+        share_reading=profile.share_reading if profile else False,
         photo=f"/profile/photos/{user.id}/{digest}.jpg" if digest else None,
     )
 

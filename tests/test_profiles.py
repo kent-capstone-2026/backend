@@ -19,7 +19,7 @@ def jpeg(size=(512, 512), color="green"):
 # Settings must survive a fresh request and never be shared between accounts.
 def test_profile_is_persistent_and_account_owned(client, session):
     assert client.put("/profile", json=settings()).status_code == 200
-    assert client.get("/profile").json() == {**settings(), "photo": None}
+    assert client.get("/profile").json() == {**settings(), "share_reading": False, "photo": None}
     other = User(email="other@example.com", first_name="Other")
     session.add(other)
     session.commit()

@@ -182,6 +182,7 @@ class BookshelfEntry(SQLModel, table=True):
         UniqueConstraint("owner_id", "custom_book_id"),
         # A foreign key can't point at two tables, so exactly one of these is set.
         CheckConstraint("(book_id IS NULL) != (custom_book_id IS NULL)"),
+        CheckConstraint("progress_percent IS NULL OR progress_percent BETWEEN 0 AND 100"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -189,6 +190,11 @@ class BookshelfEntry(SQLModel, table=True):
     book_id: int | None = Field(default=None, foreign_key="book.id")
     custom_book_id: int | None = Field(default=None, foreign_key="custombook.id")
     reading_progress: ReadingProgress = ReadingProgress.NOT_STARTED
+    # How far through, when known (0-100), and who said so: "manual" or a digital library such
+    # as "audible". See reading_progress.py for how the two are kept from fighting.
+    progress_percent: int | None = None
+    progress_source: str | None = None
+    progress_updated_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -257,6 +263,11 @@ class ScanItem(SQLModel, table=True):
     kind: str | None = None  # spine | flat | face
     isbn: str | None = None
     notes: str | None = None
+    # From digital-library imports only: the item's id there (an Audible ASIN), so a later sync
+    # can find the shelf entry, and how far the reader had got when it was imported.
+    external_id: str | None = Field(default=None, index=True)
+    progress_percent: int | None = None
+    finished: bool = Field(default=False, sa_column_kwargs={"server_default": text("false")})
     # A book visible in the photo but not on the bookshelf itself (floor, desk ...).
     out_of_frame: bool = False
     # Open Library search docs, best first, each with a "score" (0-100).
@@ -317,6 +328,8 @@ class UserProfile(SQLModel, table=True):
     title: str = ""
     avatar_tone: str = "clay"
     banner: str = "#4A6530"
+    # Lets friends see the book this reader is on. Off unless they turn it on.
+    share_reading: bool = Field(default=False, sa_column_kwargs={"server_default": text("false")})
 
 
 class ProfilePhoto(SQLModel, table=True):

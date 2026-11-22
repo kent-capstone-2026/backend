@@ -15,6 +15,7 @@ import images
 import storage
 from database import engine
 from models import BookshelfEntry, CustomBook, MatchState, Scan, ScanItem, ScanStatus, utcnow
+from reading_progress import apply_synced
 from scans import matching
 from scans.extraction import Extractor, Photo, RoundInfo
 from scans.schema import Extraction, ShelfBook
@@ -132,6 +133,9 @@ def write_results(scan_id: str, extraction: Extraction, stats: dict) -> None:
                 isbn=book.isbn,
                 notes=book.notes,
                 out_of_frame=book.out_of_frame,
+                external_id=book.external_id,
+                progress_percent=book.progress_percent,
+                finished=book.finished,
                 candidates=found.candidates,
                 selected_key=found.selected_key,
                 match_score=found.score,
@@ -307,6 +311,12 @@ def select_candidate(item: ScanItem, key: str | None) -> bool:
     return True
 
 
+def carry_progress(scan: Scan, item: ScanItem, entry: BookshelfEntry) -> None:
+    """A digital-library import knows how far the reader got; photos of a shelf don't."""
+    if item.finished or item.progress_percent:
+        apply_synced(entry, item.progress_percent, item.finished, scan.source)
+
+
 def confirm_scan(session: Session, scan: Scan, item_ids: list[int] | None, add_unmatched_as_custom: bool) -> dict:
     """Add the reviewed books to the owner's shelf. Matched items become Book rows (imported
     from their chosen candidate) and unmatched ones CustomBook rows when asked.
@@ -351,6 +361,7 @@ def confirm_scan(session: Session, scan: Scan, item_ids: list[int] | None, add_u
         if book.id in owned:
             counts["already_owned"] += 1
             item.bookshelf_entry_id = owned[book.id].id
+            carry_progress(scan, item, owned[book.id])
         elif book.id in seen_books:
             # The same work twice in one scan (two copies): one shelf entry.
             counts["already_owned"] += 1
@@ -368,6 +379,8 @@ def confirm_scan(session: Session, scan: Scan, item_ids: list[int] | None, add_u
             new_entries.append((item, BookshelfEntry(owner_id=scan.owner_id, custom_book_id=custom.id)))
             counts["custom"] += 1
 
+    for item, entry in new_entries:
+        carry_progress(scan, item, entry)
     if new_entries:
         session.add_all([e for _, e in new_entries])
         session.flush()  # one multi-row INSERT ... RETURNING

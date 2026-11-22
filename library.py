@@ -21,6 +21,7 @@ from books import save_book
 from database import get_session
 from models import Author, Book, BookAuthor, BookshelfEntry, CustomBook, Favourite, ReadingProgress, Scan, ScanItem
 from open_library import cover_url
+from reading_progress import set_percent, set_stage
 
 router = APIRouter(prefix="/library", tags=["library"])
 
@@ -38,6 +39,9 @@ class LibraryItemOut(BaseModel):
     digital: bool
     favourite: bool = False
     reading_progress: str
+    # How far through (0-100) when known, and from where: "manual" or e.g. "audible".
+    progress_percent: int | None = None
+    progress_source: str | None = None
     added_at: datetime
 
 
@@ -55,6 +59,9 @@ class AddToLibraryRequest(BaseModel):
 
 class UpdateEntryRequest(BaseModel):
     reading_progress: ReadingProgress | None = None
+    # The reader's own percentage, which also sets the stage; send null to clear it, which
+    # lets a linked digital library (Audible) keep it up to date again.
+    progress_percent: int | None = Field(default=None, ge=0, le=100)
     favourite: bool | None = None
 
 
@@ -156,10 +163,13 @@ def own_entry(session: Session, user_id: uuid.UUID, entry_id: int) -> BookshelfE
 @router.patch("/{entry_id}")
 def update_entry(entry_id: int, body: UpdateEntryRequest, user: CurrentUser, session: Session = Depends(get_session)) -> LibraryItemOut:
     entry = own_entry(session, user.id, entry_id)
-    if body.reading_progress is None and body.favourite is None:
-        raise HTTPException(422, "Choose a shelf or favourite status")
-    if body.reading_progress is not None:
-        entry.reading_progress = body.reading_progress
+    percent_given = "progress_percent" in body.model_fields_set
+    if body.reading_progress is None and body.favourite is None and not percent_given:
+        raise HTTPException(422, "Choose a shelf, your progress or favourite status")
+    if percent_given:
+        set_percent(entry, body.progress_percent)
+    elif body.reading_progress is not None:
+        set_stage(entry, body.reading_progress)
     if body.favourite is not None:
         favourite = session.get(Favourite, entry.id)
         if body.favourite and favourite is None:
@@ -233,6 +243,8 @@ def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryIte
                 digital=entry.id in digital_ids,
                 favourite=entry.id in favourites,
                 reading_progress=progress_value(entry),
+                progress_percent=entry.progress_percent,
+                progress_source=entry.progress_source,
                 added_at=entry.created_at,
             ))
         else:
@@ -250,6 +262,8 @@ def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryIte
                 digital=entry.id in digital_ids,
                 favourite=entry.id in favourites,
                 reading_progress=progress_value(entry),
+                progress_percent=entry.progress_percent,
+                progress_source=entry.progress_source,
                 added_at=entry.created_at,
             ))
     return out

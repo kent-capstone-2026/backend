@@ -91,10 +91,14 @@ class ReadingOut(BaseModel):
     open_library_key: str | None
     # just_started, halfway or almost_finished
     reading_progress: str
+    # How far through (0-100) when known.
+    progress_percent: int | None
 
 
 class FriendOut(ReaderOut):
-    # The book they started most recently and haven't finished, if any.
+    # Whether they let friends see what they're reading (their profile setting).
+    reading_shared: bool
+    # The book they started most recently and haven't finished, if any, when they share it.
     reading: ReadingOut | None
 
 
@@ -617,7 +621,7 @@ def following(user: CurrentUser, session: Session = Depends(get_session)) -> lis
 @router.get("/friends")
 def friends(user: CurrentUser, session: Session = Depends(get_session)) -> list[FriendOut]:
     """Readers you follow who follow you back, with the book each started most recently and
-    hasn't finished."""
+    hasn't finished, for those who chose to share it."""
     follows_me = select(Follow.follower_id).where(Follow.followee_id == user.id)
     users = session.exec(
         select(User)
@@ -627,12 +631,16 @@ def friends(user: CurrentUser, session: Session = Depends(get_session)) -> list[
     ).all()
     if not users:
         return []
+    # Only friends who turned on sharing in their profile have their reading looked up at all.
+    sharing = set(
+        session.exec(select(UserProfile.user_id).where(UserProfile.user_id.in_([u.id for u in users]), UserProfile.share_reading)).all()
+    )
     entries = session.exec(
         select(BookshelfEntry)
-        .where(BookshelfEntry.owner_id.in_([u.id for u in users]), BookshelfEntry.reading_progress.in_(READING))
+        .where(BookshelfEntry.owner_id.in_(sharing), BookshelfEntry.reading_progress.in_(READING))
         .ext(distinct_on(BookshelfEntry.owner_id))
         .order_by(BookshelfEntry.owner_id, BookshelfEntry.created_at.desc())
-    ).all()
+    ).all() if sharing else []
     owner_of = {e.id: e.owner_id for e in entries}
     items = {owner_of[i.id]: i for i in to_items(session, list(entries))} if entries else {}
     out = []
@@ -641,12 +649,14 @@ def friends(user: CurrentUser, session: Session = Depends(get_session)) -> list[
         out.append(
             FriendOut(
                 **reader.model_dump(),
+                reading_shared=reader.id in sharing,
                 reading=ReadingOut(
                     book_name=item.book_name,
                     authors=item.authors,
                     cover_url=item.cover_url,
                     open_library_key=item.open_library_key,
                     reading_progress=item.reading_progress,
+                    progress_percent=item.progress_percent,
                 )
                 if item
                 else None,
