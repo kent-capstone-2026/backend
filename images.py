@@ -11,6 +11,7 @@ from io import BytesIO
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 STORED_MAX_EDGE = 4096
+FEED_MAX_EDGE = 1600
 MODEL_VIEW_MAX_EDGE = 2576
 CROP_MAX_EDGE = 1600
 # Smaller crops than this are enlarged; bigger ones are only isolated.
@@ -58,6 +59,14 @@ def normalize_upload(data: bytes) -> Encoded:
     img = _open(data)
     img.thumbnail((STORED_MAX_EDGE, STORED_MAX_EDGE), Image.LANCZOS)
     return _encode(img, 90)
+
+
+def feed_photo(data: bytes) -> Encoded:
+    """A photo shared in the community feed: upright, metadata (GPS included) dropped, and
+    small enough to scroll past quickly."""
+    img = _open(data)
+    img.thumbnail((FEED_MAX_EDGE, FEED_MAX_EDGE), Image.LANCZOS)
+    return _encode(img, 85)
 
 
 def model_view(data: bytes) -> Encoded:

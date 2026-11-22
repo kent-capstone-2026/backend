@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime, timezone
 from enum import Enum
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, UniqueConstraint, text
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, LargeBinary, UniqueConstraint, text
 from sqlmodel import Field, SQLModel
 
 
@@ -182,6 +182,7 @@ class BookshelfEntry(SQLModel, table=True):
         UniqueConstraint("owner_id", "custom_book_id"),
         # A foreign key can't point at two tables, so exactly one of these is set.
         CheckConstraint("(book_id IS NULL) != (custom_book_id IS NULL)"),
+        CheckConstraint("progress_percent IS NULL OR progress_percent BETWEEN 0 AND 100"),
     )
 
     id: int | None = Field(default=None, primary_key=True)
@@ -189,6 +190,11 @@ class BookshelfEntry(SQLModel, table=True):
     book_id: int | None = Field(default=None, foreign_key="book.id")
     custom_book_id: int | None = Field(default=None, foreign_key="custombook.id")
     reading_progress: ReadingProgress = ReadingProgress.NOT_STARTED
+    # How far through, when known (0-100), and who said so: "manual" or a digital library such
+    # as "audible". See reading_progress.py for how the two are kept from fighting.
+    progress_percent: int | None = None
+    progress_source: str | None = None
+    progress_updated_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -257,6 +263,11 @@ class ScanItem(SQLModel, table=True):
     kind: str | None = None  # spine | flat | face
     isbn: str | None = None
     notes: str | None = None
+    # From digital-library imports only: the item's id there (an Audible ASIN), so a later sync
+    # can find the shelf entry, and how far the reader had got when it was imported.
+    external_id: str | None = Field(default=None, index=True)
+    progress_percent: int | None = None
+    finished: bool = Field(default=False, sa_column_kwargs={"server_default": text("false")})
     # A book visible in the photo but not on the bookshelf itself (floor, desk ...).
     out_of_frame: bool = False
     # Open Library search docs, best first, each with a "score" (0-100).
@@ -309,6 +320,28 @@ class AudibleLink(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
 
 
+class UserProfile(SQLModel, table=True):
+    user_id: uuid.UUID = Field(primary_key=True, foreign_key="user.id")
+    name: str
+    username: str | None = Field(default=None, unique=True, index=True)
+    bio: str = ""
+    title: str = ""
+    avatar_tone: str = "clay"
+    banner: str = "#4A6530"
+    # Lets friends see the book this reader is on. Off unless they turn it on.
+    share_reading: bool = Field(default=False, sa_column_kwargs={"server_default": text("false")})
+
+
+class ProfilePhoto(SQLModel, table=True):
+    user_id: uuid.UUID = Field(primary_key=True, foreign_key="user.id")
+    digest: str
+    jpeg: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+
+
+class Favourite(SQLModel, table=True):
+    entry_id: int = Field(primary_key=True, foreign_key="bookshelfentry.id", ondelete="CASCADE")
+
+
 class TriviaRound(SQLModel, table=True):
     """One themed round of the daily trivia. Every day gets a few, created the first time
     anyone opens the games page (trivia.py); everyone plays the same questions."""
@@ -343,3 +376,73 @@ class TriviaAttempt(SQLModel, table=True):
     correct: int = 0
     started_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
     finished_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+
+
+# --- Community -------------------------------------------------------------------------------
+
+
+class Follow(SQLModel, table=True):
+    """One reader following another. Two readers who follow each other are friends."""
+
+    __table_args__ = (CheckConstraint("follower_id <> followee_id"),)
+
+    follower_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, ondelete="CASCADE")
+    followee_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, index=True, ondelete="CASCADE")
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class PostKind(str, Enum):
+    TEXT = "text"
+    PHOTO = "photo"
+    BOOK = "book"
+    PASSAGE = "passage"
+    POLL = "poll"
+
+
+class Post(SQLModel, table=True):
+    """Something a reader shared in the community feed. Every signed-in reader can see it."""
+
+    __table_args__ = (CheckConstraint("rating IS NULL OR rating BETWEEN 1 AND 5"),)
+
+    # A UUIDv7 (see User.id): unguessable, and sorting by it sorts by time, which the feed's
+    # paging relies on.
+    id: uuid.UUID | None = Field(default=None, primary_key=True, sa_column_kwargs={"server_default": text("uuidv7()")})
+    author_id: uuid.UUID = Field(foreign_key="user.id", index=True, ondelete="CASCADE")
+    # A PostKind value.
+    kind: str
+    text: str = ""
+    # The book a "book" post is about, and the author's stars for it.
+    book_id: int | None = Field(default=None, foreign_key="book.id")
+    rating: int | None = None
+    spoiler: bool = False
+    # One {"pathname", "width", "height"} per photo, in the Blob store (storage.py).
+    photos: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
+    poll_options: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class PostLike(SQLModel, table=True):
+    post_id: uuid.UUID = Field(foreign_key="post.id", primary_key=True, ondelete="CASCADE")
+    user_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, index=True, ondelete="CASCADE")
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class PollVote(SQLModel, table=True):
+    """One reader's answer to a poll post; voting again changes it."""
+
+    post_id: uuid.UUID = Field(foreign_key="post.id", primary_key=True, ondelete="CASCADE")
+    user_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, ondelete="CASCADE")
+    # Index into Post.poll_options.
+    option: int
+
+
+class PostComment(SQLModel, table=True):
+    """A comment on a post, or a reply to one. Replies are one level deep: a reply to a reply
+    is stored as a reply to the comment at the top of the thread."""
+
+    id: uuid.UUID | None = Field(default=None, primary_key=True, sa_column_kwargs={"server_default": text("uuidv7()")})
+    post_id: uuid.UUID = Field(foreign_key="post.id", index=True, ondelete="CASCADE")
+    author_id: uuid.UUID = Field(foreign_key="user.id", index=True, ondelete="CASCADE")
+    parent_id: uuid.UUID | None = Field(default=None, foreign_key="postcomment.id", ondelete="CASCADE")
+    text: str
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())

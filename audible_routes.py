@@ -6,6 +6,7 @@
     POST   /audible/link/complete   {state, redirect_url} -> the linked account
     DELETE /audible/account         deregister at Amazon and forget the tokens
     POST   /audible/import          queue a scan whose books come from the Audible library
+    POST   /audible/sync            update how far through each imported audiobook the reader is
 
 The import is an ordinary scan row with source "audible" and no photos; the worker fetches
 the library instead of calling the vision model, and the review/confirm flow is unchanged."""
@@ -116,3 +117,22 @@ def start_import(user: CurrentUser, session: Session = Depends(get_session)) -> 
     session.commit()
     session.refresh(scan)
     return scan_out(session, scan)
+
+
+class SyncOut(BaseModel):
+    # Shelf entries whose progress changed, and how many shelf entries came from Audible.
+    updated: int
+    linked: int
+
+
+@router.post("/sync")
+def sync(user: CurrentUser, session: Session = Depends(get_session)) -> SyncOut:
+    """Update how far through each imported audiobook the reader is."""
+    account = linked_account(session, user.id)
+    if account is None:
+        raise HTTPException(409, "Connect an Audible account first")
+    try:
+        return SyncOut(**audible_link.sync_progress(session, account))
+    except Exception as e:  # noqa: BLE001
+        audible_link.log.warning("Audible progress sync failed for user %s: %s", user.id, e)
+        raise HTTPException(502, "Audible did not hand over the library. Try again, or disconnect and connect the account again.") from e

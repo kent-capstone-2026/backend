@@ -38,7 +38,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from sqlmodel import Session, delete, select
 
-from models import AudibleAccount, AudibleLink, utcnow
+from models import AudibleAccount, AudibleLink, BookshelfEntry, Scan, ScanItem, utcnow
+from reading_progress import apply_synced
 from scans.extraction import ExtractionError
 from scans.schema import Extraction, ShelfBook
 from settings import settings
@@ -235,6 +236,17 @@ def is_book(item: dict[str, Any]) -> bool:
     return delivery.endswith("Book") or (not delivery and bool(item.get("title")))
 
 
+def progress_of(item: dict[str, Any]) -> tuple[int | None, bool]:
+    """(percent listened, finished) from a library item. Both are optional in Audible's
+    answers and undocumented, so anything missing or odd counts as no progress."""
+    finished = bool(item.get("is_finished"))
+    try:
+        percent = round(float(item.get("percent_complete") or 0))
+    except (TypeError, ValueError):
+        percent = 0
+    return (min(max(percent, 0), 100) or None), finished
+
+
 def to_book(item: dict[str, Any], position: int) -> ShelfBook:
     title = (item.get("title") or "").strip()
     subtitle = (item.get("subtitle") or "").strip()
@@ -243,10 +255,11 @@ def to_book(item: dict[str, Any], position: int) -> ShelfBook:
     notes = ["Audible"]
     if narrators:
         notes.append("narrated by " + ", ".join(narrators[:2]))
-    if item.get("is_finished"):
+    percent, finished = progress_of(item)
+    if finished:
         notes.append("finished")
-    elif item.get("percent_complete"):
-        notes.append(f"{round(float(item['percent_complete']))}% listened")
+    elif percent:
+        notes.append(f"{percent}% listened")
     return ShelfBook(
         title=title,
         authors=authors,
@@ -259,6 +272,9 @@ def to_book(item: dict[str, Any], position: int) -> ShelfBook:
         position=position,
         isbn=item.get("isbn"),
         notes="; ".join(notes),
+        external_id=item.get("asin"),
+        progress_percent=percent,
+        finished=finished,
     )
 
 
@@ -295,3 +311,38 @@ def import_library(user_id: uuid.UUID) -> tuple[Extraction, dict[str, Any]]:
     extraction = to_extraction(items)
     stats = {"source": "audible", "rounds": 0, "crop_calls": 0, "items": len(items), "books": len(extraction.books), "seconds": round(time.monotonic() - started, 1)}
     return extraction, stats
+
+
+# --- Progress sync -----------------------------------------------------------------------------
+
+
+def sync_progress(session: Session, account: AudibleAccount) -> dict[str, int]:
+    """Bring the shelf entries imported from this account up to date with how far the reader
+    has listened. Only entries already on the shelf are touched (import again to add new
+    books), only forwards, and never ones whose progress the reader set themselves (see
+    reading_progress.py). Raises whatever the fetch raises."""
+    auth = load_authenticator(account)
+    items = fetch_items(auth)
+    # The fetch may have refreshed the access token; keep the newest tokens.
+    account.auth_blob = encrypt_auth(auth.to_dict())
+    session.add(account)
+
+    progress = {item["asin"]: progress_of(item) for item in items if item.get("asin")}
+    rows = session.exec(
+        select(ScanItem.external_id, BookshelfEntry)
+        .join(BookshelfEntry, BookshelfEntry.id == ScanItem.bookshelf_entry_id)
+        .join(Scan, Scan.id == ScanItem.scan_id)
+        .where(Scan.owner_id == account.user_id, Scan.source == "audible", ScanItem.external_id.in_(list(progress)))
+    ).all() if progress else []
+    entries: dict[int, tuple[BookshelfEntry, str]] = {}
+    for asin, entry in rows:
+        # The same book imported twice is still one shelf entry.
+        entries.setdefault(entry.id, (entry, asin))
+    updated = 0
+    for entry, asin in entries.values():
+        percent, finished = progress[asin]
+        if apply_synced(entry, percent, finished, "audible"):
+            session.add(entry)
+            updated += 1
+    session.commit()
+    return {"updated": updated, "linked": len(entries)}

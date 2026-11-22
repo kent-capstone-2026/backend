@@ -200,3 +200,20 @@ def test_the_cleanup_removes_only_searches_older_than_a_week(
     books.delete_expired_searches(session)
 
     assert session.exec(select(SearchCache.query)).all() == ["recent"]
+
+
+# Author names must reach Open Library as a general query rather than a title filter.
+def test_book_search_matches_author_names(monkeypatch):
+    import open_library as catalog
+
+    queries = []
+
+    def get(url, *, params, headers, timeout):
+        queries.append(params)
+        return httpx.Response(200, json={"docs": [DUNE]}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(catalog.httpx, "get", get)
+
+    assert catalog.search_books("Frank Herbert") == [DUNE]
+    assert queries[0]["q"] == "Frank Herbert"
+    assert "title" not in queries[0]

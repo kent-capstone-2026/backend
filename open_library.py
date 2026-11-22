@@ -21,7 +21,7 @@ def _search(params: dict) -> list[dict]:
 
 
 def search_books(title: str) -> list[dict]:
-    return _search({"title": title})
+    return _search({"q": title})
 
 
 def search_candidates(title: str, author: str | None = None, limit: int = 5) -> list[dict]:

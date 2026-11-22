@@ -261,3 +261,80 @@ def test_a_photo_scan_still_reports_its_source(client, photo_storage):
     Image.new("RGB", (120, 90), "navy").save(out, "JPEG")
     scan = client.post("/scans", files=[("photos", ("shelf.jpg", out.getvalue(), "image/jpeg"))]).json()
     assert scan["source"] == "photos"
+
+
+# --- Listening progress ----------------------------------------------------------------------------
+
+
+def import_and_confirm(client, amazon, shelf_search):
+    shelf_search.by_title["dune"] = [DUNE]
+    shelf_search.by_title["the hobbit"] = [HOBBIT]
+    connect(client, amazon)
+    scan = client.post("/audible/import").json()
+    assert worker.claim("w1") == scan["id"]
+    run_worker(scan["id"])
+    client.post(f"/scans/{scan['id']}/confirm", json={})
+    return shelf(client)
+
+
+def shelf(client):
+    return {b["book_name"]: b for b in client.get("/library").json()}
+
+
+def listened(amazon, title, percent):
+    amazon.items = [dict(item, percent_complete=percent) if item["title"] == title else dict(item) for item in amazon.items]
+
+
+# Confirming an import puts each audiobook on the shelf as far as it has been listened to.
+def test_an_import_brings_listening_progress_onto_the_shelf(client, amazon, shelf_search):
+    books = import_and_confirm(client, amazon, shelf_search)
+
+    assert books["Dune"]["reading_progress"] == "done" and books["Dune"]["progress_percent"] == 100
+    assert books["The Hobbit"]["reading_progress"] == "halfway" and books["The Hobbit"]["progress_percent"] == 42
+    assert {b["progress_source"] for b in books.values()} == {"audible"}
+
+
+def test_syncing_moves_progress_forward_only(client, amazon, shelf_search):
+    import_and_confirm(client, amazon, shelf_search)
+
+    listened(amazon, "The Hobbit", 80)
+    assert client.post("/audible/sync").json() == {"updated": 1, "linked": 2}
+    hobbit = shelf(client)["The Hobbit"]
+    assert hobbit["reading_progress"] == "almost_finished" and hobbit["progress_percent"] == 80
+
+    # Audible reporting less (say, a re-listen from the start) never moves a book back.
+    listened(amazon, "The Hobbit", 10)
+    assert client.post("/audible/sync").json()["updated"] == 0
+    assert shelf(client)["The Hobbit"]["progress_percent"] == 80
+
+
+# What the reader sets themselves wins over Audible, until they clear it.
+def test_manual_progress_wins_over_audible_until_cleared(client, amazon, shelf_search):
+    hobbit_id = import_and_confirm(client, amazon, shelf_search)["The Hobbit"]["id"]
+
+    mine = client.patch(f"/library/{hobbit_id}", json={"progress_percent": 30}).json()
+    assert mine["progress_source"] == "manual" and mine["progress_percent"] == 30
+    listened(amazon, "The Hobbit", 90)
+    assert client.post("/audible/sync").json()["updated"] == 0
+    assert shelf(client)["The Hobbit"]["progress_percent"] == 30
+
+    cleared = client.patch(f"/library/{hobbit_id}", json={"progress_percent": None}).json()
+    assert cleared["progress_percent"] is None and cleared["progress_source"] is None and cleared["reading_progress"] == "halfway"
+    assert client.post("/audible/sync").json()["updated"] == 1
+    hobbit = shelf(client)["The Hobbit"]
+    assert hobbit["progress_percent"] == 90 and hobbit["progress_source"] == "audible"
+
+
+def test_sync_needs_a_connected_account(client):
+    assert client.post("/audible/sync").status_code == 409
+
+
+def test_a_failed_sync_says_audible_refused(client, amazon, shelf_search, monkeypatch):
+    import_and_confirm(client, amazon, shelf_search)
+
+    def refuse(auth):
+        raise RuntimeError("401 from Audible")
+
+    monkeypatch.setattr(audible_link, "fetch_items", refuse)
+    response = client.post("/audible/sync")
+    assert response.status_code == 502 and "Audible" in response.json()["detail"]

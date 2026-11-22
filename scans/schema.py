@@ -29,6 +29,11 @@ class ShelfBook(BaseModel):
     # On the floor, a desk or another piece of furniture rather than the bookshelf.
     out_of_frame: bool = False
     notes: str | None = None
+    # Set by digital-library imports, never by the vision model (BOOK_SCHEMA below doesn't
+    # offer them): the item's id there, and how far the reader had got.
+    external_id: str | None = None
+    progress_percent: int | None = None
+    finished: bool = False
 
     @field_validator("title", "raw_text", "isbn", "notes", mode="before")
     @classmethod

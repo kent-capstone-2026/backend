@@ -12,14 +12,16 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import literal, union_all
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, delete, select, update
 
 from auth.deps import CurrentUser
 from books import save_book
 from database import get_session
-from models import Author, Book, BookAuthor, BookshelfEntry, CustomBook, ReadingProgress, Scan, ScanItem
+from models import Author, Book, BookAuthor, BookshelfEntry, CustomBook, Favourite, ReadingProgress, Scan, ScanItem
 from open_library import cover_url
+from reading_progress import set_percent, set_stage
 
 router = APIRouter(prefix="/library", tags=["library"])
 
@@ -35,7 +37,11 @@ class LibraryItemOut(BaseModel):
     custom: bool
     # True for books imported from a digital library (Audible).
     digital: bool
+    favourite: bool = False
     reading_progress: str
+    # How far through (0-100) when known, and from where: "manual" or e.g. "audible".
+    progress_percent: int | None = None
+    progress_source: str | None = None
     added_at: datetime
 
 
@@ -52,7 +58,11 @@ class AddToLibraryRequest(BaseModel):
 
 
 class UpdateEntryRequest(BaseModel):
-    reading_progress: ReadingProgress
+    reading_progress: ReadingProgress | None = None
+    # The reader's own percentage, which also sets the stage; send null to clear it, which
+    # lets a linked digital library (Audible) keep it up to date again.
+    progress_percent: int | None = Field(default=None, ge=0, le=100)
+    favourite: bool | None = None
 
 
 class AddCustomBookRequest(BaseModel):
@@ -76,6 +86,7 @@ def clear_library(user: CurrentUser, session: Session = Depends(get_session)) ->
     entry_ids = [e.id for e in entries]
     custom_ids = [e.custom_book_id for e in entries if e.custom_book_id is not None]
     session.exec(update(ScanItem).where(ScanItem.bookshelf_entry_id.in_(entry_ids)).values(bookshelf_entry_id=None))
+    session.exec(delete(Favourite).where(Favourite.entry_id.in_(entry_ids)))
     session.exec(delete(BookshelfEntry).where(BookshelfEntry.id.in_(entry_ids)))
     if custom_ids:
         session.exec(delete(CustomBook).where(CustomBook.id.in_(custom_ids)))
@@ -152,7 +163,19 @@ def own_entry(session: Session, user_id: uuid.UUID, entry_id: int) -> BookshelfE
 @router.patch("/{entry_id}")
 def update_entry(entry_id: int, body: UpdateEntryRequest, user: CurrentUser, session: Session = Depends(get_session)) -> LibraryItemOut:
     entry = own_entry(session, user.id, entry_id)
-    entry.reading_progress = body.reading_progress
+    percent_given = "progress_percent" in body.model_fields_set
+    if body.reading_progress is None and body.favourite is None and not percent_given:
+        raise HTTPException(422, "Choose a shelf, your progress or favourite status")
+    if percent_given:
+        set_percent(entry, body.progress_percent)
+    elif body.reading_progress is not None:
+        set_stage(entry, body.reading_progress)
+    if body.favourite is not None:
+        favourite = session.get(Favourite, entry.id)
+        if body.favourite and favourite is None:
+            session.add(Favourite(entry_id=entry.id))
+        elif not body.favourite and favourite is not None:
+            session.delete(favourite)
     session.commit()
     session.refresh(entry)
     return to_items(session, [entry])[0]
@@ -163,6 +186,7 @@ def remove_from_library(entry_id: int, user: CurrentUser, session: Session = Dep
     entry = own_entry(session, user.id, entry_id)
     # Unlink scan items, as clear_library does, so the scan can be confirmed again.
     session.exec(update(ScanItem).where(ScanItem.bookshelf_entry_id == entry.id).values(bookshelf_entry_id=None))
+    session.exec(delete(Favourite).where(Favourite.entry_id == entry.id))
     custom_id = entry.custom_book_id
     session.delete(entry)
     if custom_id is not None:
@@ -181,14 +205,16 @@ def authors_by_book(session: Session, book_ids: list[int]) -> dict[int, list[str
 
 
 def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryItemOut]:
-    """Any number of entries in five queries: every statement is a round trip to the
+    """Any number of entries in a fixed number of queries: every statement is a round trip to the
     hosted database, so nothing here is fetched per book."""
     entry_ids = [e.id for e in entries]
-    # Entries that came in through an Audible import are the user's digital books.
-    digital_ids = set(session.exec(
-        select(ScanItem.bookshelf_entry_id).join(Scan, Scan.id == ScanItem.scan_id)
-        .where(ScanItem.bookshelf_entry_id.in_(entry_ids), Scan.source == "audible")
-    ).all()) if entry_ids else set()
+    flags = session.exec(union_all(
+        select(Favourite.entry_id, literal("favourite")).where(Favourite.entry_id.in_(entry_ids)),
+        select(ScanItem.bookshelf_entry_id, literal("digital")).join(Scan, Scan.id == ScanItem.scan_id)
+        .where(ScanItem.bookshelf_entry_id.in_(entry_ids), Scan.source == "audible"),
+    )).all() if entry_ids else []
+    favourites = {entry_id for entry_id, flag in flags if flag == "favourite"}
+    digital_ids = {entry_id for entry_id, flag in flags if flag == "digital"}
     book_ids = [e.book_id for e in entries if e.book_id is not None]
     custom_ids = [e.custom_book_id for e in entries if e.custom_book_id is not None]
 
@@ -215,7 +241,10 @@ def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryIte
                 open_library_key=book.open_library_key,
                 custom=False,
                 digital=entry.id in digital_ids,
+                favourite=entry.id in favourites,
                 reading_progress=progress_value(entry),
+                progress_percent=entry.progress_percent,
+                progress_source=entry.progress_source,
                 added_at=entry.created_at,
             ))
         else:
@@ -231,7 +260,10 @@ def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryIte
                 open_library_key=None,
                 custom=True,
                 digital=entry.id in digital_ids,
+                favourite=entry.id in favourites,
                 reading_progress=progress_value(entry),
+                progress_percent=entry.progress_percent,
+                progress_source=entry.progress_source,
                 added_at=entry.created_at,
             ))
     return out
