@@ -1,7 +1,7 @@
 """trivia rounds and attempts
 
 Revision ID: 5b9478380f26
-Revises: 62a7ee7a50a4
+Revises: b85854781339
 Create Date: 2026-11-21 04:50:19.081946
 
 """
@@ -14,7 +14,7 @@ import sqlmodel
 
 # revision identifiers, used by Alembic.
 revision: str = '5b9478380f26'
-down_revision: Union[str, Sequence[str], None] = '62a7ee7a50a4'
+down_revision: Union[str, Sequence[str], None] = 'b85854781339'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
@@ -36,7 +36,7 @@ def upgrade() -> None:
     op.create_table('triviaattempt',
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('round_id', sa.Integer(), nullable=False),
-    sa.Column('user_id', sa.Integer(), nullable=False),
+    sa.Column('user_id', sa.Uuid(), nullable=False),
     sa.Column('question_index', sa.Integer(), nullable=False),
     sa.Column('question_started_at', sa.DateTime(timezone=True), nullable=True),
     sa.Column('answers', sa.JSON(), nullable=True),

@@ -332,7 +332,7 @@ class TriviaAttempt(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     round_id: int = Field(foreign_key="triviaround.id", index=True)
-    user_id: int = Field(foreign_key="user.id", index=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", index=True)
     # Index of the question being answered; equals the question count once finished.
     question_index: int = 0
     # When the current question was shown, so its answer can be timed.

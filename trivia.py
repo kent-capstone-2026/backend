@@ -11,6 +11,7 @@ Days are UTC: a round closes at the next UTC midnight.
 """
 
 import random
+import uuid
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -248,7 +249,7 @@ def get_round(session: Session, round_id: int) -> TriviaRound:
     return round_
 
 
-def attempt_of(session: Session, round_id: int, user_id: int) -> TriviaAttempt | None:
+def attempt_of(session: Session, round_id: int, user_id: uuid.UUID) -> TriviaAttempt | None:
     return session.exec(select(TriviaAttempt).where(TriviaAttempt.round_id == round_id, TriviaAttempt.user_id == user_id)).first()
 
 
