@@ -5,6 +5,7 @@ No model and no worker are involved, and the photos are not kept: decoding happe
 request, so the scan is `ready` as soon as it exists and the normal review/confirm flow applies."""
 
 import logging
+import uuid
 
 from PIL import Image, ImageOps
 from sqlmodel import Session
@@ -98,7 +99,7 @@ def lookup(session: Session, isbn: str) -> list[dict]:
     return [{**d, "score": 100} if i == 0 else d for i, d in enumerate(docs)]
 
 
-def create_scan(session: Session, owner_id: int, scan_id: str, found: list[tuple[int, str]]) -> Scan:
+def create_scan(session: Session, owner_id: uuid.UUID, scan_id: str, found: list[tuple[int, str]]) -> Scan:
     """A ready scan with one item per ISBN. `found` is (photo index, ISBN), already distinct."""
     now = utcnow()
     scan = Scan(

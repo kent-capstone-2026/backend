@@ -57,7 +57,7 @@ class CompleteIn(BaseModel):
     redirect_url: str
 
 
-def linked_account(session: Session, user_id: int) -> AudibleAccount | None:
+def linked_account(session: Session, user_id: uuid.UUID) -> AudibleAccount | None:
     return session.exec(select(AudibleAccount).where(AudibleAccount.user_id == user_id)).first()
 
 

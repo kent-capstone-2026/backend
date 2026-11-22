@@ -75,7 +75,7 @@ SHELF = [
 # --- Upload -----------------------------------------------------------------------------------
 
 
-def test_upload_queues_a_scan_and_stores_normalised_photos(client, session, photo_storage):
+def test_upload_queues_a_scan_and_stores_normalised_photos(client, user, session, photo_storage):
     response = upload(client, jpeg(300, 200))
     assert response.status_code == 202, response.text
     body = response.json()
@@ -84,7 +84,7 @@ def test_upload_queues_a_scan_and_stores_normalised_photos(client, session, phot
     assert body["items"] == []
 
     stored = photo_storage.blobs
-    assert list(stored) == [f"scans/1/{body['id']}/0.jpg"]
+    assert list(stored) == [f"scans/{user.id}/{body['id']}/0.jpg"]
     assert Image.open(BytesIO(next(iter(stored.values())))).format == "JPEG"
     assert client.get(f"/scans/{body['id']}").json()["status"] == "queued"
 

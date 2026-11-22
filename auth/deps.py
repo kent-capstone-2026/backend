@@ -1,5 +1,6 @@
 """FastAPI dependencies for routes that need the signed-in user."""
 
+import uuid
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -17,7 +18,7 @@ def bearer_token(request: Request) -> str | None:
     return token.strip() if scheme.lower() == "bearer" and token.strip() else None
 
 
-def user_id_from_request(request: Request) -> int | None:
+def user_id_from_request(request: Request) -> uuid.UUID | None:
     token = bearer_token(request)
     return user_id_from_access_token(token) if token else None
 

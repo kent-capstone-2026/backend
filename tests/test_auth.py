@@ -1,5 +1,7 @@
+import uuid
 from datetime import timedelta
 
+import jwt
 import pytest
 from sqlmodel import select
 
@@ -64,6 +66,31 @@ def test_a_signed_in_user_can_reach_the_api_and_themselves(client, user):
     me = client.get("/auth/me").json()
     assert me["email"] == "reader@example.com"
     assert me["first_name"] == "Ada"
+
+
+# User ids can't be guessed or counted: Postgres makes them UUIDv7 (uuidv7()).
+def test_user_ids_are_uuidv7(client, user):
+    me = client.get("/auth/me").json()
+    assert uuid.UUID(me["id"]) == user.id
+    assert user.id.version == 7
+
+
+# Access tokens issued before user ids were UUIDs say "sub": "42". They are refused like
+# any other bad token, so the app falls back to its refresh token, which still works.
+def test_an_access_token_with_an_integer_user_id_is_refused(anon_client, google):
+    first = sign_in_google(anon_client).json()
+    now = utcnow()
+    old = jwt.encode(
+        {"sub": "1", "type": "access", "iat": now, "exp": now + timedelta(minutes=5)},
+        settings_module.settings.auth_secret,
+        algorithm=tokens.ALGORITHM,
+    )
+    anon_client.headers["Authorization"] = f"Bearer {old}"
+    assert anon_client.get("/auth/me").status_code == 401
+
+    refreshed = anon_client.post("/auth/refresh", json={"refresh_token": first["refresh_token"]}).json()
+    anon_client.headers["Authorization"] = f"Bearer {refreshed['access_token']}"
+    assert anon_client.get("/auth/me").status_code == 200
 
 
 # --- signing in -----------------------------------------------------------------
