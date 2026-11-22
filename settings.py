@@ -8,13 +8,24 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent
-# load_dotenv never overwrites a variable that is already set, so the first file loaded wins:
-# .env (your local overrides) beats .env.local (pulled from Vercel).
-load_dotenv(ROOT / ".env")
-load_dotenv(ROOT / ".env.local")
+
+
+def _load_env_files() -> None:
+    """Fill in variables the environment doesn't already have: from .env (your local
+    overrides) first, then .env.local (pulled from Vercel). An empty value in .env, like
+    `AUTH_SECRET=` copied from .env.example, counts as unset rather than hiding the
+    pulled one."""
+    pulled = dotenv_values(ROOT / ".env.local")
+    overrides = {key: value for key, value in dotenv_values(ROOT / ".env").items() if value}
+    for key, value in {**pulled, **overrides}.items():
+        if value is not None:
+            os.environ.setdefault(key, value)
+
+
+_load_env_files()
 
 
 def _csv(name: str) -> list[str]:
