@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 from sqlalchemy.exc import IntegrityError
 
@@ -18,7 +20,7 @@ def test_references_to_rows_that_do_not_exist_are_rejected(session):
     book = Book(book_name="Dune")
     add(session, book)
 
-    session.add(Review(book_id=book.id, user_id=999, rating=5))
+    session.add(Review(book_id=book.id, user_id=uuid.uuid4(), rating=5))
 
     with pytest.raises(IntegrityError):
         session.commit()

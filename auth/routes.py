@@ -1,4 +1,5 @@
 import secrets
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
@@ -15,7 +16,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 
 
 class UserOut(BaseModel):
-    id: int
+    id: uuid.UUID
     email: str
     email_verified: bool
     first_name: str | None
