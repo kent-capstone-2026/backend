@@ -1,7 +1,8 @@
+import uuid
 from datetime import date, datetime, timezone
 from enum import Enum
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, UniqueConstraint, text
 from sqlmodel import Field, SQLModel
 
 
@@ -46,7 +47,10 @@ class User(SQLModel, table=True):
     """A person. How they sign in lives in UserIdentity, so one person can use
     Google today and Apple tomorrow and still be one account."""
 
-    id: int | None = Field(default=None, primary_key=True)
+    # A UUIDv7 made by Postgres 18's uuidv7() when the row is inserted: it can't be guessed
+    # or counted like 1, 2, 3, and because it starts with the time, new rows still go at
+    # the end of the index. Like the old serial id, it is None until the row is flushed.
+    id: uuid.UUID | None = Field(default=None, primary_key=True, sa_column_kwargs={"server_default": text("uuidv7()")})
     email: str = Field(unique=True, index=True)
     # True once a provider has asserted the address belongs to this person.
     email_verified: bool = False
@@ -63,7 +67,7 @@ class UserIdentity(SQLModel, table=True):
     __table_args__ = (UniqueConstraint("provider", "provider_user_id"),)
 
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="user.id", index=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", index=True)
     provider: str
     provider_user_id: str
     # The address the provider reported at link time, for support and auditing.
@@ -76,7 +80,7 @@ class RefreshToken(SQLModel, table=True):
     every use; revoked rows are kept so a replayed token can be detected."""
 
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="user.id", index=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", index=True)
     token_hash: str = Field(unique=True, index=True)
     expires_at: datetime = Field(sa_column=tz_datetime())
     created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
@@ -88,7 +92,7 @@ class RefreshToken(SQLModel, table=True):
 class UserCredential(SQLModel, table=True):
     """A password for signing in with email. Argon2id hash only; the password is never stored."""
 
-    user_id: int = Field(foreign_key="user.id", primary_key=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True)
     password_hash: str
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
@@ -100,7 +104,7 @@ class EmailCode(SQLModel, table=True):
     their email. The code itself is only stored hashed."""
 
     id: str = Field(primary_key=True)
-    user_id: int = Field(foreign_key="user.id", index=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", index=True)
     purpose: str = "sign_in"
     code_hash: str
     expires_at: datetime = Field(sa_column=tz_datetime())
@@ -115,7 +119,7 @@ class EmailCode(SQLModel, table=True):
 class UserRole(SQLModel, table=True):
     """Extra roles beyond a normal user, such as "admin" or "author"."""
 
-    user_id: int = Field(foreign_key="user.id", primary_key=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True)
     role: str = Field(primary_key=True)
 
 
@@ -155,7 +159,7 @@ class CustomBook(SQLModel, table=True):
     book_name: str
     author: str
     release_date: date | None = None
-    created_by_id: int = Field(foreign_key="user.id")
+    created_by_id: uuid.UUID = Field(foreign_key="user.id")
 
 
 class Review(SQLModel, table=True):
@@ -166,7 +170,7 @@ class Review(SQLModel, table=True):
 
     id: int | None = Field(default=None, primary_key=True)
     book_id: int = Field(foreign_key="book.id")
-    user_id: int = Field(foreign_key="user.id")
+    user_id: uuid.UUID = Field(foreign_key="user.id")
     rating: int
     content: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
@@ -181,7 +185,7 @@ class BookshelfEntry(SQLModel, table=True):
     )
 
     id: int | None = Field(default=None, primary_key=True)
-    owner_id: int = Field(foreign_key="user.id")
+    owner_id: uuid.UUID = Field(foreign_key="user.id")
     book_id: int | None = Field(default=None, foreign_key="book.id")
     custom_book_id: int | None = Field(default=None, foreign_key="custombook.id")
     reading_progress: ReadingProgress = ReadingProgress.NOT_STARTED
@@ -195,7 +199,7 @@ class Scan(SQLModel, table=True):
     oldest first; the app polls the row until it is ready, failed or cancelled."""
 
     id: str = Field(primary_key=True)
-    owner_id: int = Field(foreign_key="user.id", index=True)
+    owner_id: uuid.UUID = Field(foreign_key="user.id", index=True)
     status: str = Field(default=ScanStatus.QUEUED.value, index=True)
     # Where the books come from: "photos" (the vision model reads uploaded photos) or
     # "audible" (the user's Audible library is fetched instead; no photos, no model).
@@ -281,7 +285,7 @@ class AudibleAccount(SQLModel, table=True):
     the tokens that registration returned are kept here encrypted (see audible_link.py)."""
 
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="user.id", unique=True, index=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", unique=True, index=True)
     # Audible marketplace, e.g. "us", "uk", "de" (audible_link.COUNTRIES).
     country_code: str
     # The device serial the registration used; needed to tell registrations apart.
@@ -298,7 +302,7 @@ class AudibleLink(SQLModel, table=True):
     the login URL was built with, kept until the app brings back Amazon's redirect URL."""
 
     state: str = Field(primary_key=True)
-    user_id: int = Field(foreign_key="user.id", index=True)
+    user_id: uuid.UUID = Field(foreign_key="user.id", index=True)
     country_code: str
     device_serial: str
     code_verifier: str

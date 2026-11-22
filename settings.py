@@ -8,11 +8,24 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
 ROOT = Path(__file__).resolve().parent
-load_dotenv(ROOT / ".env.local")
-load_dotenv(ROOT / ".env")
+
+
+def _load_env_files() -> None:
+    """Fill in variables the environment doesn't already have: from .env (your local
+    overrides) first, then .env.local (pulled from Vercel). An empty value in .env, like
+    `AUTH_SECRET=` copied from .env.example, counts as unset rather than hiding the
+    pulled one."""
+    pulled = dotenv_values(ROOT / ".env.local")
+    overrides = {key: value for key, value in dotenv_values(ROOT / ".env").items() if value}
+    for key, value in {**pulled, **overrides}.items():
+        if value is not None:
+            os.environ.setdefault(key, value)
+
+
+_load_env_files()
 
 
 def _csv(name: str) -> list[str]:
@@ -35,7 +48,8 @@ def _flag(name: str) -> bool:
 
 @dataclass
 class Settings:
-    database_url: str = os.environ.get("DATABASE_URL", "sqlite:///database.db")
+    # The local Postgres from compose.yaml unless told otherwise (see the README).
+    database_url: str = os.environ.get("DATABASE_URL", "postgresql://bettereads:bettereads@localhost:5433/bettereads")
     # Signs our own access tokens. Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
     auth_secret: str = os.environ.get("AUTH_SECRET", "")
     access_token_minutes: int = int(os.environ.get("ACCESS_TOKEN_MINUTES", "15"))

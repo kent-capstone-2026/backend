@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 from sqlalchemy.exc import IntegrityError
 
@@ -13,13 +15,12 @@ def make_user(email="reader@example.com"):
     return User(first_name="Ada", last_name="Reader", email=email)
 
 
-# SQLite ignores foreign keys unless every connection turns them on, so this proves
-# we did.
+# The database, not the app, refuses a reference to a row that doesn't exist.
 def test_references_to_rows_that_do_not_exist_are_rejected(session):
     book = Book(book_name="Dune")
     add(session, book)
 
-    session.add(Review(book_id=book.id, user_id=999, rating=5))
+    session.add(Review(book_id=book.id, user_id=uuid.uuid4(), rating=5))
 
     with pytest.raises(IntegrityError):
         session.commit()
