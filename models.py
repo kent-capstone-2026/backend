@@ -363,3 +363,73 @@ class TriviaAttempt(SQLModel, table=True):
     correct: int = 0
     started_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
     finished_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+
+
+# --- Community -------------------------------------------------------------------------------
+
+
+class Follow(SQLModel, table=True):
+    """One reader following another. Two readers who follow each other are friends."""
+
+    __table_args__ = (CheckConstraint("follower_id <> followee_id"),)
+
+    follower_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, ondelete="CASCADE")
+    followee_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, index=True, ondelete="CASCADE")
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class PostKind(str, Enum):
+    TEXT = "text"
+    PHOTO = "photo"
+    BOOK = "book"
+    PASSAGE = "passage"
+    POLL = "poll"
+
+
+class Post(SQLModel, table=True):
+    """Something a reader shared in the community feed. Every signed-in reader can see it."""
+
+    __table_args__ = (CheckConstraint("rating IS NULL OR rating BETWEEN 1 AND 5"),)
+
+    # A UUIDv7 (see User.id): unguessable, and sorting by it sorts by time, which the feed's
+    # paging relies on.
+    id: uuid.UUID | None = Field(default=None, primary_key=True, sa_column_kwargs={"server_default": text("uuidv7()")})
+    author_id: uuid.UUID = Field(foreign_key="user.id", index=True, ondelete="CASCADE")
+    # A PostKind value.
+    kind: str
+    text: str = ""
+    # The book a "book" post is about, and the author's stars for it.
+    book_id: int | None = Field(default=None, foreign_key="book.id")
+    rating: int | None = None
+    spoiler: bool = False
+    # One {"pathname", "width", "height"} per photo, in the Blob store (storage.py).
+    photos: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
+    poll_options: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class PostLike(SQLModel, table=True):
+    post_id: uuid.UUID = Field(foreign_key="post.id", primary_key=True, ondelete="CASCADE")
+    user_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, index=True, ondelete="CASCADE")
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class PollVote(SQLModel, table=True):
+    """One reader's answer to a poll post; voting again changes it."""
+
+    post_id: uuid.UUID = Field(foreign_key="post.id", primary_key=True, ondelete="CASCADE")
+    user_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, ondelete="CASCADE")
+    # Index into Post.poll_options.
+    option: int
+
+
+class PostComment(SQLModel, table=True):
+    """A comment on a post, or a reply to one. Replies are one level deep: a reply to a reply
+    is stored as a reply to the comment at the top of the thread."""
+
+    id: uuid.UUID | None = Field(default=None, primary_key=True, sa_column_kwargs={"server_default": text("uuidv7()")})
+    post_id: uuid.UUID = Field(foreign_key="post.id", index=True, ondelete="CASCADE")
+    author_id: uuid.UUID = Field(foreign_key="user.id", index=True, ondelete="CASCADE")
+    parent_id: uuid.UUID | None = Field(default=None, foreign_key="postcomment.id", ondelete="CASCADE")
+    text: str
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
