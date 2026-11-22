@@ -11,8 +11,10 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
-load_dotenv(ROOT / ".env.local")
+# load_dotenv never overwrites a variable that is already set, so the first file loaded wins:
+# .env (your local overrides) beats .env.local (pulled from Vercel).
 load_dotenv(ROOT / ".env")
+load_dotenv(ROOT / ".env.local")
 
 
 def _csv(name: str) -> list[str]:
@@ -35,7 +37,8 @@ def _flag(name: str) -> bool:
 
 @dataclass
 class Settings:
-    database_url: str = os.environ.get("DATABASE_URL", "sqlite:///database.db")
+    # The local Postgres from compose.yaml unless told otherwise (see the README).
+    database_url: str = os.environ.get("DATABASE_URL", "postgresql://bettereads:bettereads@localhost:5433/bettereads")
     # Signs our own access tokens. Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
     auth_secret: str = os.environ.get("AUTH_SECRET", "")
     access_token_minutes: int = int(os.environ.get("ACCESS_TOKEN_MINUTES", "15"))
