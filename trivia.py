@@ -100,6 +100,8 @@ class QuestionOut(BaseModel):
     index: int
     text: str
     options: list[str]
+    # Seconds left on this question's clock: the full time for a newly shown question, less
+    # when the app comes back to one that was already on screen.
     seconds: int
 
 
@@ -177,6 +179,30 @@ def closes_in(round_: TriviaRound) -> int:
     return max(0, int((closing - now()).total_seconds()))
 
 
+def elapsed_on(attempt: TriviaAttempt) -> float:
+    """Seconds since the question on screen was shown."""
+    return (now() - as_utc(attempt.question_started_at)).total_seconds()
+
+
+def seconds_left(elapsed: float) -> int:
+    """Whole seconds left on a question's clock. The score and the app's countdown both use
+    this, so the points match what the screen showed."""
+    return max(0, SECONDS_PER_QUESTION - int(elapsed))
+
+
+def record(attempt: TriviaAttempt, questions: list[dict], choice: int | None, correct: bool, points: int) -> None:
+    """Score the question on screen and move past it. No clock runs until the app asks for
+    the next question (play), so reading a result costs nothing."""
+    # JSON columns only save when reassigned, not when mutated in place.
+    attempt.answers = [*attempt.answers, {"choice": choice, "correct": correct, "points": points}]
+    attempt.score += points
+    attempt.correct += int(correct)
+    attempt.question_index += 1
+    attempt.question_started_at = None
+    if attempt.question_index >= len(questions):
+        attempt.finished_at = now()
+
+
 def ranked(session: Session, round_id: int) -> list[TriviaAttempt]:
     """Finished attempts, best first; ties go to whoever finished first."""
     return list(session.exec(
@@ -232,7 +258,9 @@ def play_out(session: Session, round_: TriviaRound, attempt: TriviaAttempt) -> P
     # A question is only sent once its clock is running, so it can't be read for free.
     if not attempt.finished_at and attempt.question_started_at and attempt.question_index < len(questions):
         q = questions[attempt.question_index]
-        question = QuestionOut(index=attempt.question_index, text=q["question"], options=q["options"], seconds=SECONDS_PER_QUESTION)
+        question = QuestionOut(
+            index=attempt.question_index, text=q["question"], options=q["options"], seconds=seconds_left(elapsed_on(attempt))
+        )
     return PlayOut(
         round=round_out(session, round_, attempt),
         question=question,
@@ -307,7 +335,10 @@ def trivia_home(user: CurrentUser, session: Session = Depends(get_session)) -> T
 def play(round_id: int, user: CurrentUser, session: Session = Depends(get_session)) -> PlayOut:
     """Show the next question and start its clock; the app calls this for each question.
     A question already on screen keeps its clock, so leaving and coming back doesn't buy
-    time. Between questions no clock runs, so reading the last answer's result costs nothing."""
+    time: it comes back with only the seconds it has left. If those ran out while the app was
+    away, it comes back with none, so the app sends it unanswered and shows it as timed out;
+    the next question's clock waits until the player asks for it. Between questions no clock
+    runs, so reading the last answer's result costs nothing."""
     round_ = get_round(session, round_id)
     attempt = attempt_of(session, round_id, user.id)
     if attempt and attempt.finished_at:
@@ -350,21 +381,12 @@ def answer(round_id: int, body: AnswerIn, user: CurrentUser, session: Session = 
     if body.choice is not None and not 0 <= body.choice < len(q["options"]):
         raise HTTPException(422, "No such option")
 
-    elapsed = (now() - as_utc(attempt.question_started_at)).total_seconds()
+    elapsed = elapsed_on(attempt)
     timed_out = body.choice is None or elapsed > SECONDS_PER_QUESTION + GRACE_SECONDS
     correct = not timed_out and body.choice == q["answer"]
-    seconds_left = max(0, SECONDS_PER_QUESTION - int(elapsed))
-    points = BASE_POINTS + POINTS_PER_SECOND_LEFT * seconds_left if correct else 0
+    points = BASE_POINTS + POINTS_PER_SECOND_LEFT * seconds_left(elapsed) if correct else 0
 
-    # JSON columns only save when reassigned, not when mutated in place.
-    attempt.answers = [*attempt.answers, {"choice": body.choice, "correct": correct, "points": points}]
-    attempt.score += points
-    attempt.correct += int(correct)
-    attempt.question_index += 1
-    # The next question's clock starts when the app asks for it (play).
-    attempt.question_started_at = None
-    if attempt.question_index >= len(questions):
-        attempt.finished_at = now()
+    record(attempt, questions, body.choice, correct, points)
     session.commit()
     session.refresh(attempt)
 

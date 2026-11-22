@@ -166,17 +166,51 @@ def test_running_out_of_time_scores_nothing(client, session, clock):
     assert late["timed_out"] and not late["correct"] and late["points"] == 0
 
 
-# Leaving and coming back must not reset the clock, or anyone could look answers up.
-def test_resuming_does_not_restart_the_clock(client, session, clock):
+# Leaving and coming back must not reset the clock, or anyone could look answers up. The
+# app shows the seconds it is sent, so it has to be sent what is really left.
+def test_resuming_shows_only_the_time_left(client, session, clock):
     round_ = first_round(client)
-    client.post(f"/trivia/rounds/{round_['id']}/play")
-    clock.tick(30)
+    url = f"/trivia/rounds/{round_['id']}"
+    client.post(f"{url}/play")
+    clock.tick(10)
 
-    again = client.post(f"/trivia/rounds/{round_['id']}/play").json()
+    again = client.post(f"{url}/play").json()
     assert again["question"]["index"] == 0
+    assert again["question"]["seconds"] == trivia.SECONDS_PER_QUESTION - 10
 
+    # An answer two seconds later scores the three seconds the screen still showed.
+    clock.tick(2)
     right = answer_key(round_["id"], session)[0]
-    assert client.post(f"/trivia/rounds/{round_['id']}/answer", json={"choice": right}).json()["timed_out"]
+    assert client.post(f"{url}/answer", json={"choice": right}).json()["points"] == 40 + 4 * 3
+
+
+# Coming back after the time ran out shows the same question with no time left, so the app
+# sends it unanswered and shows it as timed out. The player isn't dropped into the next
+# question: its clock only starts when they ask for it.
+def test_coming_back_too_late_shows_the_question_timed_out_then_waits(client, session, clock):
+    round_ = first_round(client)
+    url = f"/trivia/rounds/{round_['id']}"
+    key = answer_key(round_["id"], session)
+    client.post(f"{url}/play")
+    clock.tick(60)
+
+    resumed = client.post(f"{url}/play").json()
+    assert resumed["question"]["index"] == 0 and resumed["question"]["seconds"] == 0
+    assert resumed["answered"] == 0
+
+    missed = client.post(f"{url}/answer", json={"choice": None}).json()
+    assert missed["timed_out"] and not missed["correct"] and missed["points"] == 0
+    assert missed["correct_index"] == key[0]
+    assert missed["play"]["question"] is None
+
+    # The "time's up" result can stay on screen as long as the player likes.
+    clock.tick(120)
+    shown = client.post(f"{url}/play").json()
+    assert shown["question"]["index"] == 1
+    assert shown["question"]["seconds"] == trivia.SECONDS_PER_QUESTION
+    clock.tick(1)
+    second = client.post(f"{url}/answer", json={"choice": key[1]}).json()
+    assert second["correct"] and second["points"] == 40 + 4 * 14
 
 
 def test_finishing_a_round(client, session, clock):
