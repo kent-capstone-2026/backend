@@ -1,0 +1,27 @@
+# The local development database: Postgres 18, the same major version as the Neon
+# database in production. `just db` starts it (the other recipes do it for you); see the
+# README's "Database" section.
+name: bettereads
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: bettereads
+      POSTGRES_PASSWORD: bettereads
+      POSTGRES_DB: bettereads
+    # 5433, not 5432, so it doesn't clash with a Postgres that is already installed.
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      # Postgres 18 images keep their data under /var/lib/postgresql/18/, so the volume
+      # goes on the parent directory (not .../data as with older images).
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bettereads -d bettereads"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  pgdata:

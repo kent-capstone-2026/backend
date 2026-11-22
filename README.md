@@ -1,7 +1,8 @@
 # Backend
 
-FastAPI backend. Locally it can run on a SQLite file; the shared database is a Neon Postgres
-(managed through Vercel). Needs Python 3.10 or newer.
+FastAPI backend on Postgres 18: a local one in Docker for development and tests, and a Neon
+database (managed through Vercel) in production. Needs Python 3.10 or newer and Docker
+(Docker Desktop on Windows and macOS).
 
 ## Setup
 
@@ -23,31 +24,64 @@ pip install -r requirements-dev.txt
 cp .env.example .env
 ```
 
-Settings come from the environment, `.env.local` (secrets pulled from Vercel, never
-committed) and `.env` (local overrides), in that order of precedence. See `.env.example`
-for every variable. At minimum set `AUTH_SECRET`; without `DATABASE_URL` a local
-`database.db` SQLite file is used.
+Settings come from the environment, `.env` (local overrides) and `.env.local` (secrets
+pulled from Vercel with `vercel env pull`, never committed), in that order of precedence.
+See `.env.example` for every variable. At minimum set `AUTH_SECRET`. `.env.example` points
+`DATABASE_URL` at the local Postgres, so a database named in `.env.local` never wins.
 
 ## Run
 
 ```
+docker compose up -d --wait    # start the local Postgres
+alembic upgrade head           # bring it up to the latest migration
 python -m fastapi dev main.py
 ```
 
 The API is at http://127.0.0.1:8000 and its docs are at http://127.0.0.1:8000/docs.
 Pass `--port 5000` (or whatever the app's `EXPO_PUBLIC_API_URL` says) if 8000 is taken.
+It prints the database it is using when it starts.
 
-## Database and migrations
+With [just](https://just.systems), `just fastapi` does all three on port 5000, and
+`just dev` also starts the scan worker.
 
-Postgres is managed with Alembic; tables are never created implicitly there.
+## Database
+
+Development and tests use Postgres 18 in Docker (`compose.yaml`), the same version as the
+Neon database in production. It listens on port 5433, so it doesn't clash with a Postgres
+that is already installed, and its data lives in a Docker volume that survives restarts.
+
+Every database, local or production, is built only by the Alembic migrations in
+`alembic/versions`; tables are never created implicitly.
 
 ```
-alembic upgrade head                       # apply migrations to DATABASE_URL
+just db                                    # start the local Postgres
+just migrate                               # start it and apply every migration
+just db-reset                              # delete the local data and rebuild from the migrations
 alembic revision --autogenerate -m "..."   # after changing models.py; review the file it writes
 ```
 
-With SQLite (no `DATABASE_URL`) tables are created on startup and there are no migrations,
-so delete `database.db` when the models change.
+Without just: `docker compose up -d --wait`, `alembic upgrade head`, and
+`docker compose down --volumes` to delete the data.
+
+### Production
+
+Nothing on a development machine sees production's `DATABASE_URL`, so migrating production
+is a deliberate step, done once a migration is merged:
+
+```
+vercel env pull --environment=production .env.production.local
+just migrate-prod                          # asks for confirmation first
+```
+
+Delete `.env.production.local` afterwards. Migrations take a Postgres lock, so two runs at
+once (the API and the worker starting together, or two people migrating) can't collide.
+
+### Vercel environments
+
+- **Production:** the Neon database variables and the production Blob store.
+- **Development** (what `vercel env pull` downloads): no database variables, and the
+  `BLOB_READ_WRITE_TOKEN` of a separate development Blob store, so scan photos uploaded
+  while developing never land in production's store.
 
 ## Auth
 
@@ -108,10 +142,13 @@ the app can be worked on before the providers are configured. Never set it in pr
 ## Test
 
 ```
-pytest
+just test        # or: docker compose up -d --wait, then pytest
 ```
 
-Tests use their own temporary SQLite database and never call Open Library, Google or Apple.
+Tests use their own `bettereads_test` database in the local Postgres (created on first use,
+rebuilt from the migrations at the start of every run, emptied before every test) and never
+call Open Library, Google or Apple. Set `TEST_DATABASE_URL` to use another server.
+`tests/test_migrations.py` fails when `models.py` and the migrations disagree.
 
 ## Shelf scans
 
