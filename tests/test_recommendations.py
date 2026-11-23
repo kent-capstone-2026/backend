@@ -1,4 +1,4 @@
-"""Book picks: the scoring rules, the signals read from a reader's history, and the routes."""
+"""Book picks: the scoring rules, the signals read from a reader's history, the stored model and the routes."""
 
 import math
 import sys
@@ -8,11 +8,11 @@ from sqlalchemy import event
 from sqlmodel import func, select
 
 import database
-from models import Book, BookshelfEntry, DismissedPick, Favourite, ReadingProgress, Review
-from recommender import cli, scoring, signals
-from recommender import model as trained
+from models import Book, BookshelfEntry, BookVector, DismissedPick, Favourite, ReadingProgress, Review, TrainedModel
+from recommender import scoring, signals, store
 from recommender.scoring import ENJOYS, PICKS_UP, Event
 from settings import settings
+from tests.conftest import load_tiny_model
 
 
 def key(n: int) -> str:
@@ -20,12 +20,9 @@ def key(n: int) -> str:
 
 
 @pytest.fixture
-def books(session, tiny_model):
-    """The tiny model's eight books, imported the way the catalog loader does it."""
-    rows = [Book(book_name=f"Book {n}", open_library_key=key(n), cover_id=100 + n, first_publish_year=2000 + n) for n in range(1, 9)]
-    session.add_all(rows)
-    session.commit()
-    return {n: row.id for n, row in enumerate(rows, 1)}
+def books(tiny_model):
+    """The tiny model's eight books: number -> database id."""
+    return {n: book_id for n, book_id in enumerate(tiny_model.book_ids, 1)}
 
 
 def shelve(session, user, book_id, stage=ReadingProgress.NOT_STARTED, favourite=False, stars=None):
@@ -50,35 +47,40 @@ def liked(*numbers: int) -> list[Event]:
     return [Event(key(n), outcome, 1.0) for n in numbers for outcome in (PICKS_UP, ENJOYS)]
 
 
+def fit(model, events, seed="reader:day", **how) -> list[float]:
+    return scoring.fit_reader(events, model.by_key, model.guesses, model.dims, seed, **how)
+
+
 def test_a_reader_is_pulled_toward_books_like_the_ones_they_have(tiny_model):
-    reader = scoring.fit_reader(tiny_model, liked(1, 2), seed="reader:day", passes=20, rate=0.1)
-    scores = scoring.blend(tiny_model, reader, lean=0.5)
-    assert sorted(scoring.best_rows(scores, skip={0, 1}, limit=2)) == [2, 3]
-    enjoyment = scoring.enjoyment(tiny_model, reader, list(range(8)))
-    assert min(enjoyment[row] for row in range(4)) > max(enjoyment[row] for row in range(4, 8))
-    assert all(0.0 <= value <= 1.0 for value in enjoyment.values())
+    reader = fit(tiny_model, liked(1, 2), passes=20, rate=0.1)
+    others = tiny_model.books[2:]
+    scores = scoring.blend(reader, others, lean=0.5)
+    assert sorted(others[position].row for position in scoring.best(scores, 2)) == [2, 3]
+    enjoyment = [scoring.enjoyment(reader, book) for book in tiny_model.books]
+    assert min(enjoyment[:4]) > max(enjoyment[4:])
+    assert all(0.0 <= value <= 1.0 for value in enjoyment)
 
 
 def test_the_same_seed_gives_the_same_vector_and_another_seed_does_not(tiny_model):
     events = liked(1, 2, 5)
-    assert scoring.fit_reader(tiny_model, events, "reader:monday") == scoring.fit_reader(tiny_model, events, "reader:monday")
-    assert scoring.fit_reader(tiny_model, events, "reader:monday") != scoring.fit_reader(tiny_model, events, "reader:tuesday")
+    assert fit(tiny_model, events, "reader:monday") == fit(tiny_model, events, "reader:monday")
+    assert fit(tiny_model, events, "reader:monday") != fit(tiny_model, events, "reader:tuesday")
 
 
 def test_averaging_several_fits_steadies_the_vector(tiny_model):
     events = liked(1, 2, 5)
-    spread = lambda fits: max(abs(a - b) for a, b in zip(scoring.fit_reader(tiny_model, events, "one", fits=fits), scoring.fit_reader(tiny_model, events, "two", fits=fits)))
+    spread = lambda fits: max(abs(a - b) for a, b in zip(fit(tiny_model, events, "one", fits=fits), fit(tiny_model, events, "two", fits=fits)))
     assert spread(16) < spread(1)
 
 
 def test_events_about_books_outside_the_model_are_ignored(tiny_model):
-    assert scoring.fit_reader(tiny_model, [Event("/works/OLNOTHERE", PICKS_UP, 1.0)], "seed") == [0.0] * tiny_model.dims
+    assert fit(tiny_model, [Event("/works/OLNOTHERE", PICKS_UP, 1.0)]) == [0.0] * tiny_model.dims
 
 
 def test_a_book_the_reader_turned_down_scores_lower(tiny_model):
-    plain = scoring.fit_reader(tiny_model, liked(1, 2), "seed", passes=20, rate=0.1)
-    turned_down = scoring.fit_reader(tiny_model, liked(1, 2) + [Event(key(6), PICKS_UP, 0.0)], "seed", passes=20, rate=0.1)
-    assert scoring.dot(turned_down, tiny_model.picks_up[5]) < scoring.dot(plain, tiny_model.picks_up[5])
+    plain = fit(tiny_model, liked(1, 2), passes=20, rate=0.1)
+    turned_down = fit(tiny_model, liked(1, 2) + [Event(key(6), PICKS_UP, 0.0)], passes=20, rate=0.1)
+    assert scoring.dot(turned_down, tiny_model.books[5].picks_up) < scoring.dot(plain, tiny_model.books[5].picks_up)
 
 
 def test_taking_the_typical_taste_out_leaves_what_is_the_readers_own():
@@ -91,13 +93,10 @@ def test_taking_the_typical_taste_out_leaves_what_is_the_readers_own():
     assert scoring.own_taste(reader, [0.0] * 4, 1.0) == reader
 
 
-def test_the_typical_taste_changes_the_order_but_not_the_match(client, session, user, books, tiny_model, monkeypatch):
-    from recommender import model as trained
-
+def test_the_typical_taste_changes_the_order_but_not_the_match(client, session, user, books, monkeypatch):
     # A typical reader who leans the way of books 1-4, and a reader who leans that way too but
     # also somewhat toward books 5-8. With the typical taste taken out, what is left is 5-8.
-    leaning = trained.build(tiny_model.keys, tiny_model.picks_up, tiny_model.enjoys, tiny_model.likes, tiny_model.authors, typical=[1.0, 0.0, 0.2, 0.0])
-    monkeypatch.setattr(trained, "load", lambda: leaning)
+    load_tiny_model(session, typical=(1.0, 0.0, 0.2, 0.0))
     monkeypatch.setattr(scoring, "fit_reader", lambda *args, **kwargs: [1.0, 0.6, 0.2, 0.2])
     monkeypatch.setattr(settings, "recommender_min_books", 2)
     shelve(session, user, books[1])
@@ -114,8 +113,8 @@ def test_the_typical_taste_changes_the_order_but_not_the_match(client, session, 
 def test_one_author_cannot_fill_the_list():
     scores = [9.0, 8.0, 7.0, 6.0, 5.0, 4.0]
     authors = ["rowling", "rowling", "rowling", "tolkien", "rowling", "austen"]
-    assert scoring.best_rows(scores, skip=set(), limit=4, authors=authors, per_author=2) == [0, 1, 3, 5]
-    assert scoring.best_rows(scores, skip={0}, limit=3) == [1, 2, 3]
+    assert scoring.best(scores, limit=4, authors=authors, per_author=2) == [0, 1, 3, 5]
+    assert scoring.best(scores, limit=3) == [0, 1, 2]
 
 
 def test_log_sigmoid_stays_finite_for_extreme_scores():
@@ -124,8 +123,27 @@ def test_log_sigmoid_stays_finite_for_extreme_scores():
 
 
 def test_the_closest_shelf_book_is_one_from_the_same_group(tiny_model):
-    assert scoring.closest(tiny_model, rows=[2, 6], among=[0, 5]) == {2: 0, 6: 5}
-    assert scoring.closest(tiny_model, rows=[2], among=[]) == {}
+    book = tiny_model.books
+    assert scoring.closest([book[2], book[6]], among=[book[0], book[5]]) == {2: book[0], 6: book[5]}
+    assert scoring.closest([book[2]], among=[]) == {}
+
+
+def test_candidates_are_the_neighbours_of_the_readers_books(tiny_model):
+    book = tiny_model.books
+    # Book 1's nearest neighbours are the rest of its group, nearest first.
+    assert list(book[0].neighbours[:3]) == [1, 2, 3]
+    assert scoring.candidates([book[0]], skip={0, 1}, per_book=2) == [2]
+    assert scoring.candidates([book[0], book[7]], skip={0, 7}, per_book=3) == [1, 2, 3, 4, 5, 6]
+    assert scoring.candidates([], skip=set(), per_book=3) == []
+
+
+def test_a_very_long_shelf_is_cut_down_to_the_books_the_reader_loved_first(tiny_model):
+    import random
+
+    book = tiny_model.books
+    assert scoring.seeds(book[:3], first=set(), limit=5, rng=random.Random(0)) == book[:3]
+    chosen = scoring.seeds(book, first={6, 7}, limit=3, rng=random.Random(0))
+    assert len(chosen) == 3 and chosen[:2] == [book[6], book[7]]
 
 
 # --- signals ----------------------------------------------------------------------------------
@@ -176,6 +194,18 @@ def test_a_small_shelf_gets_the_most_liked_books(client, session, user, books):
     # Most liked first, without the book already on the shelf.
     assert names(response) == ["Book 5", "Book 6", "Book 7", "Book 4", "Book 3", "Book 8", "Book 1"]
     assert all(pick["match"] is None and pick["reason"] is None for pick in response.json()["picks"])
+    assert (response.json()["own"], response.json()["known"], response.json()["needed"]) == (1, 1, 5)
+
+
+def test_a_long_shelf_the_model_does_not_know_is_reported_as_such(client, session, user, tiny_model):
+    # Six books, none of them in the trained model: still the popular list, and the counts say why.
+    for n in range(6):
+        book = Book(book_name=f"Unknown {n}", open_library_key=f"/works/OL90{n}W")
+        session.add(book)
+        session.commit()
+        shelve(session, user, book.id)
+    body = client.get("/recommendations").json()
+    assert body["mode"] == "popular" and (body["own"], body["known"], body["needed"]) == (6, 0, 5)
 
 
 def test_a_shelf_with_enough_books_gets_personal_picks(client, session, user, books, monkeypatch):
@@ -194,10 +224,38 @@ def test_a_shelf_with_enough_books_gets_personal_picks(client, session, user, bo
     assert not {"Book 1", "Book 2"} & set(names(client.get("/recommendations")))
 
 
+def test_only_the_neighbours_of_the_readers_books_can_be_picked(client, session, user, books, monkeypatch):
+    monkeypatch.setattr(settings, "recommender_min_books", 2)
+    # With two neighbours a book, a shelf of books 1 and 2 reaches no further than books 3 and 4.
+    monkeypatch.setattr(settings, "recommender_neighbours", 2)
+    shelve(session, user, books[1])
+    shelve(session, user, books[2])
+    assert set(names(client.get("/recommendations"))) == {"Book 3"}
+    monkeypatch.setattr(settings, "recommender_neighbours", 3)
+    assert set(names(client.get("/recommendations"))) == {"Book 3", "Book 4"}
+
+
+def test_a_book_shelved_under_another_of_its_keys_still_counts(client, session, user, books, monkeypatch):
+    # Open Library has Book 1 twice; the reader's shelf holds the copy the model was not trained under.
+    load_tiny_model(session, aliases=[("/works/OLDUPLICATE1W", 0)])
+    copy = Book(book_name="Book 1, the other record", open_library_key="/works/OLDUPLICATE1W")
+    session.add(copy)
+    session.commit()
+    monkeypatch.setattr(settings, "recommender_min_books", 2)
+    shelve(session, user, copy.id)
+    shelve(session, user, books[5])
+    body = client.get("/recommendations").json()
+    assert body["mode"] == "personal" and (body["own"], body["known"]) == (2, 2)
+    assert "Book 1" not in names(client.get("/recommendations"))
+    # The reason names the reader's own copy, not the record the model knows the book by.
+    reasons = {pick["book_name"]: pick["reason"]["book_name"] for pick in body["picks"]}
+    assert reasons["Book 2"] == "Book 1, the other record" and reasons["Book 6"] == "Book 5"
+
+
 def test_a_book_the_reader_rated_is_never_a_pick_and_a_disliked_one_is_never_a_reason(client, session, user, books, monkeypatch):
     monkeypatch.setattr(settings, "recommender_min_books", 2)
     shelve(session, user, books[1])
-    # Rated without being shelved: two stars for a book in the same group, four for another.
+    # Rated without being shelved: two stars for a book in the same group, three for another.
     session.add(Review(book_id=books[2], user_id=user.id, rating=2))
     session.add(Review(book_id=books[5], user_id=user.id, rating=3))
     session.commit()
@@ -229,7 +287,6 @@ def test_dismissing_an_unknown_book_is_404(client, books):
 
 
 def test_one_readers_dismissals_do_not_touch_anothers(client, session, books):
-    from auth import tokens
     from models import User
 
     other = User(email="other@example.com", email_verified=True)
@@ -242,21 +299,14 @@ def test_one_readers_dismissals_do_not_touch_anothers(client, session, books):
     assert session.exec(select(func.count()).select_from(DismissedPick)).one() == 1
 
 
-def test_books_missing_from_the_database_are_left_out(client, session, tiny_model):
-    session.add(Book(book_name="Only one loaded", open_library_key=key(5)))
-    session.commit()
-    assert names(client.get("/recommendations")) == ["Only one loaded"]
+def test_no_model_loaded_means_no_picks(client):
+    assert client.get("/recommendations").json() == {"mode": "popular", "picks": [], "own": 0, "known": 0, "needed": 0}
 
 
-def test_no_model_files_means_no_picks(client, monkeypatch):
-    monkeypatch.setattr(trained, "load", lambda: None)
-    assert client.get("/recommendations").json() == {"mode": "popular", "picks": []}
-
-
-def test_health_says_how_many_books_the_model_holds(anon_client, tiny_model, monkeypatch):
-    assert anon_client.get("/health").json()["recommender_books"] == 8
-    monkeypatch.setattr(trained, "load", lambda: None)
+def test_health_says_how_many_books_the_model_knows(anon_client, session):
     assert anon_client.get("/health").json()["recommender_books"] == 0
+    load_tiny_model(session)
+    assert anon_client.get("/health").json()["recommender_books"] == 8
 
 
 def test_recommendations_need_a_signed_in_reader(anon_client):
@@ -280,35 +330,43 @@ def test_picks_take_a_handful_of_statements(client, session, user, books, monkey
         event.remove(database.engine, "before_cursor_execute", record)
     assert response.status_code == 200 and response.json()["mode"] == "personal"
     selects = [st for st in statements if st.lstrip().upper().startswith("SELECT")]
-    assert len(selects) <= 5, f"{len(selects)} SELECTs: {selects}"
+    # The reader, the model, their history, their books, the candidates, the picks' books and authors.
+    assert len(selects) <= 7, f"{len(selects)} SELECTs: {selects}"
 
 
-# --- catalog and model files ------------------------------------------------------------------
+# --- the stored model -------------------------------------------------------------------------
 
 
-def test_loading_the_catalog_twice_adds_nothing_the_second_time(session, monkeypatch, capsys):
-    docs = [dict(key=f"/works/OLCAT{n}W", title=f"Catalog {n}", author_key=[f"OLCAT{n}A"], author_name=[f"Author {n}"], cover_i=n, first_publish_year=1990 + n, book_ids=[n], ratings_count=n) for n in range(1, 4)]
-    monkeypatch.setattr(cli, "read_catalog", lambda: docs)
-    monkeypatch.setattr(cli, "LOAD_CHUNK", 2)
-    assert cli.load_catalog() == 0
-    assert session.exec(select(func.count()).select_from(Book)).one() == 3
-    assert cli.load_catalog() == 0
-    assert session.exec(select(func.count()).select_from(Book)).one() == 3
-    assert "0 were new" in capsys.readouterr().out.splitlines()[-1]
+def test_vectors_survive_the_trip_through_bytes():
+    assert store.unpack(store.pack([0.5, -1.25, 3.0])) == (0.5, -1.25, 3.0)
+    assert store.unpack(store.pack([0.1, 0.2], "f"), "f") == pytest.approx((0.1, 0.2))
+    assert len(store.pack([0.0] * 64)) == 128
 
 
-def test_the_committed_model_files_are_sound():
-    trained.load.cache_clear()
-    model = trained.load()
-    if model is None:
-        pytest.skip("no model files yet (recommender/model/vectors.json and vectors.bin)")
-    assert len(set(model.keys)) == len(model.keys) == len(model.picks_up) == len(model.enjoys) == len(model.likes)
-    assert all(len(row) == model.dims for row in model.picks_up + model.enjoys)
-    assert all(math.isfinite(value) for row in model.picks_up + model.enjoys for value in row)
-    assert set(model.keys) == {doc["key"] for doc in cli.read_catalog()}
+def test_loading_a_model_replaces_the_one_before(session, tiny_model):
+    loaded = store.loaded(session)
+    assert (loaded.dims, loaded.books, loaded.neighbours) == (4, 8, 7) and loaded.popular[:2] == [1, 4]
+    load_tiny_model(session, typical=(1.0, 0.0, 0.0, 0.0))
+    assert session.exec(select(func.count()).select_from(BookVector)).one() == 8
+    assert session.exec(select(func.count()).select_from(TrainedModel)).one() == 1
+    assert store.loaded(session).typical == (1.0, 0.0, 0.0, 0.0)
+
+
+def test_trained_books_are_read_back_by_key_and_by_row(session, tiny_model):
+    found = store.by_key(session, {key(1), key(8), "/works/OLNOTHERE"})
+    assert set(found) == {key(1), key(8)} and found[key(1)] == tiny_model.books[0]
+    rows = store.by_row(session, {2, 3, 99})
+    assert set(rows) == {2, 3} and rows[2].picks_up == tiny_model.books[2].picks_up and rows[2].neighbours == ()
+    assert store.authors_by_row(session, [5]) == {5: (tiny_model.book_ids[5], "OLAUTHOR5A")}
+
+
+def test_a_trained_book_is_found_under_every_key_it_goes_by(session, tiny_model):
+    load_tiny_model(session, aliases=[("/works/OLOTHER3W", 2)])
+    found = store.by_key(session, {key(3), "/works/OLOTHER3W"})
+    assert found["/works/OLOTHER3W"] == found[key(3)] == tiny_model.books[2]
 
 
 def test_serving_never_loads_the_training_code():
     import main  # noqa: F401
 
-    assert "torch" not in sys.modules and "recommender.training" not in sys.modules
+    assert "torch" not in sys.modules and "numpy" not in sys.modules and "recommender.training" not in sys.modules

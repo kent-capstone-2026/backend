@@ -44,13 +44,15 @@ migrate-prod:
     fi
     DATABASE_URL="$(python3 -c 'from dotenv import dotenv_values; print(dotenv_values(".env.production.local")["DATABASE_URL"])')" alembic upgrade head
 
-# Import the recommender's catalog (about 10,000 books) into the local database, so every
-# pick has a book page to open. Safe to rerun; needed once after `db-reset`.
+# Put the recommender's catalog and trained model (recommender/data/model/) into the local
+# database: the catalog's books, so every pick has a book page to open, then the vectors.
+# Safe to rerun; needed once after `db-reset`. Without the files, picks stay empty: get the
+# folder from whoever trained the model, or see recommender/training/README.md.
 recommender-load: migrate
-    python3 -m recommender.cli load-catalog
+    python3 -m recommender.cli load
 
 # The same for the production database, after `migrate-prod`.
-[confirm("Import the recommender's catalog into the PRODUCTION database? (y/N)")]
+[confirm("Load the recommender's catalog and model into the PRODUCTION database? (y/N)")]
 recommender-load-prod:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -58,10 +60,22 @@ recommender-load-prod:
         echo "Missing .env.production.local; run: vercel env pull --environment=production .env.production.local" >&2
         exit 1
     fi
-    DATABASE_URL="$(python3 -c 'from dotenv import dotenv_values; print(dotenv_values(".env.production.local")["DATABASE_URL"])')" python3 -m recommender.cli load-catalog
+    DATABASE_URL="$(python3 -c 'from dotenv import dotenv_values; print(dotenv_values(".env.production.local")["DATABASE_URL"])')" python3 -m recommender.cli load
 
-# Retrain the recommender's book vectors from the public ratings (recommender/training/README.md).
-# PyTorch is not a backend dependency: this borrows it from nixpkgs, with ROCm for an AMD GPU.
-train-recommender:
+# numpy and PyTorch are not backend dependencies: the recommender's two training steps borrow
+# them from nixpkgs, with ROCm for an AMD GPU.
+training-python := "nix shell --impure --expr '(builtins.getFlake \"nixpkgs\").legacyPackages.x86_64-linux.python313.withPackages (ps: [ ps.torchWithRocm ps.numpy ])' -c python"
+
+# Rebuild the recommender's catalog from scratch: download the public reading data (6.6 GB),
+# then find its books in Open Library's bulk files (17.5 GB read off the network, a few hours).
+# Only needed to change which books the model knows; see recommender/training/README.md.
+recommender-catalog:
     python3 -m recommender.cli download
-    nix shell --impure --expr '(builtins.getFlake "nixpkgs").legacyPackages.x86_64-linux.python313.withPackages (ps: [ ps.torchWithRocm ps.numpy ])' -c python -m recommender.training.train
+    {{training-python}} -m recommender.training.pack
+    python3 -m recommender.cli open-library
+    python3 -m recommender.cli match
+
+# Retrain the recommender's book vectors on the catalog (about 20 minutes on a GPU), writing
+# recommender/data/model/. Follow it with `just recommender-load`.
+train-recommender:
+    {{training-python}} -m recommender.training.train

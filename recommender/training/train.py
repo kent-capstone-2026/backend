@@ -1,9 +1,9 @@
-"""Train the recommender's book vectors from the public ratings and write the model files.
+"""Train the recommender's book vectors from the public reading data and write the model files.
 
-    python -m recommender.training.train            (from backend/, in an environment with PyTorch and numpy)
+    python -m recommender.training.train      (from backend/, in an environment with PyTorch and numpy)
 
-Needs recommender/data/ratings.csv (`python -m recommender.cli download`) and the committed
-catalog. PyTorch is not a backend dependency; README.md beside this file says how to get it.
+Needs recommender/data/goodreads/ (cli download, training/pack.py) and the catalog (cli match).
+PyTorch is not a backend dependency; README.md beside this file says how to get it.
 
 What it learns, with one rule for everything (the same rule scoring.py uses at request time):
 
@@ -13,19 +13,19 @@ What it learns, with one rule for everything (the same rule scoring.py uses at r
 
 Two outcomes share each reader's vector, and every book has one vector per outcome:
 
-    picks_up   truth 1 for every book a reader rated, 0 for one random other book each time
+    picks_up   truth 1 for every book a reader shelved, 0 for one random other book each time
     enjoys     truth from the stars (5 -> 1.0 ... 1 -> 0.0), on rated books only
 
 Three runs:
-  1. Each reader's ratings are split by time (first 80% to learn from, next 10% to choose how
-     many passes to train, last 10% to score). The score table is printed.
-  2. A tenth of the readers are left out, then given vectors afterwards with the books frozen,
-     once with this file's code and once with scoring.fit_reader, the code the API runs. The
-     two must agree.
-  3. Everything is trained on all ratings and written to recommender/model/."""
+  1. A random 10% of every reader's books is held out (half to choose how many passes to
+     train, half to score). The score tables are printed, among them how much is lost or
+     won by scoring only a reader's candidates instead of every book.
+  2. Some of the same readers are fitted again by scoring.fit_reader, the code the API runs.
+     It must agree with this file's.
+  3. Everything is trained on all the data and written to recommender/data/model/."""
 
-import gzip
 import json
+import random
 import sys
 import time
 from datetime import date
@@ -35,281 +35,359 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from recommender import model as serving_model
-from recommender import scoring
+from recommender import catalog, goodreads, scoring
 from recommender.scoring import STARS
 
 HERE = Path(__file__).resolve().parent.parent
-RATINGS = HERE / "data" / "ratings.csv"
-CATALOG = HERE / "model" / "catalog.json.gz"
+MODEL = catalog.CATALOG.parent
 
-DIMS, RATE, MAX_PASSES, BATCH = 64, 0.03, 16, 2048
-# How new readers are fitted at request time (settings.recommender_passes, _rate and _fits).
-READER_PASSES, READER_RATE, READER_FITS = 5, 0.03, 8
-# How much of the typical reader's taste the API takes out before ranking (settings.recommender_own_taste).
-OWN_TASTE = 0.5
-SHARES = (0.0, 0.25, 0.5, 0.75, 1.0)
+DIMS, RATE, MAX_PASSES = 64, 0.03, 12
+# Events are learned from in batches (every vector in a batch moves at once), and a pass is
+# cut into shards so 200 million rows never sit on the graphics card together.
+BATCH, SHARD = 8192, 4_000_000
+# How new readers are fitted at request time (settings.recommender_passes, _rate, _fits and _guesses).
+READER_PASSES, READER_RATE, READER_FITS, GUESSES = 5, 0.03, 8, 256
+# How the API ranks (settings.recommender_lean, _own_taste and _neighbours).
+LEAN, OWN_TASTE, NEIGHBOURS_USED = 0.5, 0.5, 30
+SHARES = (0.0, 0.25, 0.5, 0.75)
+# Stored per book: more than the API uses, so the setting can be raised without retraining.
+NEIGHBOURS_KEPT = 50
+# How long the most-liked list is, and how many readers the score tables are measured on.
+POPULAR, SCORED, SCORED_BY_API, FEW = 500, 3000, 200, 8
 dev = "cuda" if torch.cuda.is_available() else "cpu"
-GRADED = torch.tensor([0.0] + [STARS[s] for s in range(1, 6)], device=dev)   # index = stars
+GRADED = torch.tensor([0.0] + [STARS[s] for s in range(1, 6)], device=dev)   # index = stars; 0 is never looked up
+began = time.time()
+
+
+def log(*parts):
+    print(f"[{time.time() - began:5.0f}s]", *parts, flush=True)
 
 
 # ---------------------------------------------------------------- data
 
 
-def load_ratings():
-    """Ratings as (reader, catalog row, stars), sorted by reader and then by time."""
-    with gzip.open(CATALOG, "rt", encoding="utf-8") as f:
-        works = json.load(f)["books"]
-    arr = np.loadtxt(RATINGS, delimiter=",", skiprows=1, dtype=np.int64)
-    row_of = np.full(arr[:, 1].max() + 1, -1, dtype=np.int64)
-    for row, work in enumerate(works):
-        row_of[work["book_ids"]] = row
-    u, b, r = arr[:, 0] - 1, row_of[arr[:, 1]], arr[:, 2]
-    in_catalog = b >= 0
-    print(f"{len(arr):,} public ratings; {in_catalog.mean():.1%} are for the {len(works):,} catalog books")
-    u, b, r = u[in_catalog], b[in_catalog], r[in_catalog]
-    # Two editions of one work rated by the same reader: keep the later rating.
-    pair = u * len(works) + b
-    _, last = np.unique(pair[::-1], return_index=True)
-    keep = np.sort(len(pair) - 1 - last)
-    u, b, r = u[keep], b[keep], r[keep]
-    order = np.argsort(u, kind="stable")           # the file is in time order, so this keeps it per reader
-    return works, u[order], b[order], r[order]
+def load_pairs():
+    """Every (reader, catalog row, stars) the public data has, one per reader and book, sorted by reader."""
+    data = catalog.read()
+    numbers = {work_id: number for number, work_id in enumerate((goodreads.DATA / "work_ids.txt").read_text().split())}
+    row_of = np.full(len(numbers), -1, dtype=np.int32)
+    for row, book in enumerate(data["books"]):
+        for work_id in book["works"]:
+            row_of[numbers[work_id]] = row
+    n_books = len(data["books"])
+    book = row_of[np.load(goodreads.DATA / "work.npy")]
+    keep = book >= 0
+    log(f"{len(book):,} rows in the public data; {keep.mean():.1%} are for the {n_books:,} catalog books")
+    # Two editions (or two Goodreads works) of one book shelved by the same reader fold into
+    # one row, keeping the higher rating: the stars ride in the low bits of the sort key.
+    key = (np.load(goodreads.DATA / "reader.npy")[keep].astype(np.int64) * n_books + book[keep]) * 8 + np.load(goodreads.DATA / "stars.npy")[keep]
+    del book, keep
+    key.sort()
+    key = key[np.concatenate([(key[1:] >> 3) != (key[:-1] >> 3), [True]])]
+    stars = (key & 7).astype(np.int8)
+    key >>= 3
+    return data, (key // n_books).astype(np.int32), (key % n_books).astype(np.int32), stars
 
 
 class Data:
-    """The ratings on the device, split by time within each reader."""
+    """The pairs, with a random 10% of each reader's held out, and a sample of readers to score on."""
 
-    def __init__(self, u, b, r, n_books):
-        self.n_users, self.n_books = int(u.max()) + 1, n_books
-        counts = np.bincount(u, minlength=self.n_users)
-        start = np.concatenate([[0], np.cumsum(counts)[:-1]])
-        frac = (np.arange(len(u)) - start[u]) / counts[u]
-        split = np.where(frac < 0.8, 0, np.where(frac < 0.9, 1, 2))
-        self.all = tuple(torch.from_numpy(x).to(dev) for x in (u, b, r))
-        self.parts, self.ptr, self.held = {}, {}, {}
-        for k, name in enumerate(("train", "val", "test")):
-            m = split == k
-            su, sb, sr = u[m], b[m], r[m]
-            self.parts[name] = tuple(torch.from_numpy(x).to(dev) for x in (su, sb, sr))
-            self.ptr[name] = np.searchsorted(su, np.arange(self.n_users + 1))
-            if name != "train":                    # each reader's held-out ratings, padded to one width
-                width = int(np.bincount(su, minlength=self.n_users).max())
-                pos = np.arange(len(su)) - self.ptr[name][su]
-                items, stars = np.zeros((self.n_users, width), dtype=np.int64), np.zeros((self.n_users, width), dtype=np.int64)
-                items[su, pos], stars[su, pos] = sb, sr
-                self.held[name] = (torch.from_numpy(items).to(dev), torch.from_numpy(stars).to(dev))
+    def __init__(self, reader, book, stars, n_books):
+        self.reader, self.book, self.stars, self.n_books = reader, book, stars, n_books
+        self.n_readers = int(reader.max()) + 1
+        rng = np.random.default_rng(0)
+        draw = rng.random(len(reader), dtype=np.float32)
+        self.part = np.where(draw < 0.9, 0, np.where(draw < 0.95, 1, 2)).astype(np.int8)       # 0 learn, 1 choose passes, 2 score
+        self.ptr = np.searchsorted(reader, np.arange(self.n_readers + 1))
+        sizes = np.diff(self.ptr)
+        has_like = np.bincount(reader[(self.part == 2) & (stars >= 4)], minlength=self.n_readers) > 0
+        pool = np.flatnonzero((sizes >= 20) & (sizes <= 3000) & has_like)
+        self.sample = np.sort(rng.choice(pool, size=min(SCORED, len(pool)), replace=False))
+        # FEW random books of each sampled reader, for "what if this were all we knew of them".
+        self.few = np.zeros(len(reader), dtype=bool)
+        for r in self.sample:
+            mine = np.flatnonzero(self.part[self.ptr[r]:self.ptr[r + 1]] == 0)
+            self.few[self.ptr[r] + rng.choice(mine, size=min(FEW, len(mine)), replace=False)] = True
 
-    def rated(self, name, a, b):
-        lo, hi = self.ptr[name][a], self.ptr[name][b]
-        m = torch.zeros(b - a, self.n_books, dtype=torch.bool, device=dev)
-        m[self.parts[name][0][lo:hi] - a, self.parts[name][1][lo:hi]] = True
-        return m
+    def tensors(self, mask):
+        return tuple(torch.from_numpy(x[mask]) for x in (self.reader, self.book, self.stars))
 
+    def of_sample(self, mask):
+        """The masked pairs of the sampled readers, the readers renumbered 0..len(sample)."""
+        mine = np.isin(self.reader, self.sample) & mask
+        return torch.from_numpy(np.searchsorted(self.sample, self.reader[mine]).astype(np.int32)), torch.from_numpy(self.book[mine]), torch.from_numpy(self.stars[mine])
 
-def events(u, b, r, n_books):
-    """Training events for the two outcomes. A book's picks_up vector is row [book] of the
-    book table and its enjoys vector is row [n_books + book]."""
-    ones = torch.ones(len(u), device=dev)
-    return dict(reader=torch.cat([u, u]), book=torch.cat([b, b + n_books]), truth=torch.cat([ones, GRADED[r]]), guess_for=u)
+    def chunk(self, readers):
+        """Everything known about a few readers: (position in `readers`, book, part, stars, is one of the few)."""
+        spans = [(self.ptr[r], self.ptr[r + 1]) for r in readers]
+        rows = np.concatenate([np.full(hi - lo, i) for i, (lo, hi) in enumerate(spans)])
+        idx = np.concatenate([np.arange(lo, hi) for lo, hi in spans])
+        return (torch.from_numpy(rows).to(dev), torch.from_numpy(self.book[idx]).to(dev).long(), torch.from_numpy(self.part[idx]).to(dev),
+                torch.from_numpy(self.stars[idx]).to(dev).long(), torch.from_numpy(self.few[idx]).to(dev))
 
 
 # ---------------------------------------------------------------- the rule, in batches
 
 
 @torch.no_grad()
-def fit(ev, n_users, n_books, passes, rate, seed=0, frozen=None, after_pass=None):
-    gen = torch.Generator().manual_seed(1000 + seed)
-    if frozen is None:
-        U = (0.1 * torch.randn(n_users, DIMS, generator=gen)).to(dev)
-        B = (0.1 * torch.randn(2 * n_books, DIMS, generator=gen)).to(dev)
-    else:                                          # books frozen: readers start at zero and only they move
-        U, B = torch.zeros(n_users, DIMS, device=dev), frozen
-    guesses = len(ev["guess_for"])
-    for done in range(1, passes + 1):
-        guess = torch.randint(n_books, (guesses,), generator=gen).to(dev)      # one guessed "no" per rated book
-        reader = torch.cat([ev["reader"], ev["guess_for"]])
-        book = torch.cat([ev["book"], guess])
-        truth = torch.cat([ev["truth"], torch.zeros(guesses, device=dev)])
-        order = torch.randperm(len(reader), generator=gen).to(dev)
-        for s in range(0, len(reader), BATCH):
-            idx = order[s:s + BATCH]
-            u, b = reader[idx], book[idx]
-            uv, bv = U[u], B[b]
-            change = (rate * (torch.sigmoid((uv * bv).sum(1)) - truth[idx]))[:, None]
+def one_pass(U, B, reader, book, stars, n_books, rate, frozen=False, batch=BATCH):
+    """Once over every pair, in random order. With `frozen`, only the readers move."""
+    order = torch.randperm(len(reader))
+    for a in range(0, len(order), SHARD):
+        idx = order[a:a + SHARD]
+        r, b, s = reader[idx].to(dev).long(), book[idx].to(dev).long(), stars[idx].to(dev).long()
+        rated = s > 0
+        guess = torch.randint(n_books, (len(r),), device=dev)                    # one guessed "no" per shelved book
+        # A book's picks_up vector is row [book] of the table and its enjoys vector is row [n_books + book].
+        who = torch.cat([r, r[rated], r])
+        which = torch.cat([b, b[rated] + n_books, guess])
+        truth = torch.cat([torch.ones(len(r), device=dev), GRADED[s[rated]], torch.zeros(len(r), device=dev)])
+        mixed = torch.randperm(len(who), device=dev)
+        for start in range(0, len(who), batch):
+            i = mixed[start:start + batch]
+            u, v = who[i], which[i]
+            uv, bv = U[u], B[v]
+            change = (rate * (torch.sigmoid((uv * bv).sum(1)) - truth[i]))[:, None]
             U.index_add_(0, u, -change * bv)
-            if frozen is None:
-                B.index_add_(0, b, -change * uv)
-        if after_pass:
-            after_pass(done, U, B)
-    return U, B
+            if not frozen:
+                B.index_add_(0, v, -change * uv)
 
 
-def rankers(U, B, n_books):
-    picks, enjoy = B[:n_books], B[n_books:]
-    out = {"picks_up": lambda a, b: U[a:b] @ picks.T, "enjoys": lambda a, b: U[a:b] @ enjoy.T}
-    for lean in (0.25, 0.5, 1.0, 2.0):
-        out[f"blend, lean {lean}"] = lambda a, b, lean=lean: lean * F.logsigmoid(U[a:b] @ picks.T) + F.logsigmoid(U[a:b] @ enjoy.T)
-    return out
+def fresh(n_readers, n_books):
+    return (0.1 * torch.randn(n_readers, DIMS)).to(dev), (0.1 * torch.randn(2 * n_books, DIMS)).to(dev)
 
 
-@torch.no_grad()
-def score(data: Data, rank, which, only=None, bestsellers=None, chunk=8192):
-    """On one held-out slice, averaged over readers:
-    unread   a held-out like (4-5 stars) outranks a book the reader never rated
-    top10    share of held-out likes that appear in the reader's top 10
-    taste    a held-out like outranks a held-out 1-2 star book
-    and, when `bestsellers` (a mask of the most-liked books) is given:
-    generic  share of the reader's top 10 that are bestsellers
-    spread   how many different books appear in anyone's top 10"""
-    other = "test" if which == "val" else "val"
-    items_all, stars_all = data.held[which]
-    tot = dict(unread=0.0, top10=0.0, n=0, taste=0.0, n_taste=0, generic=0.0)
-    shown = torch.zeros(data.n_books, dtype=torch.bool, device=dev)
-    for a in range(0, data.n_users, chunk):
-        b = min(a + chunk, data.n_users)
-        sc = rank(a, b).float()
-        items, stars = items_all[a:b], stars_all[a:b]
-        like = stars >= 4
-        n_like = like.sum(1)
-        chosen = torch.ones(b - a, dtype=torch.bool, device=dev) if only is None else only[a:b]
-        has = (n_like > 0) & chosen
-        held = sc.gather(1, items)
-        train, mine, others = data.rated("train", a, b), data.rated(which, a, b), data.rated(other, a, b)
-        rated = train | mine | others
-        srt = sc.masked_fill(rated, float("inf")).sort(dim=1).values
-        below = (torch.searchsorted(srt, held.contiguous()) + torch.searchsorted(srt, held.contiguous(), right=True)) / 2
-        unread = ((below / (~rated).sum(1, keepdim=True)) * like).sum(1) / n_like.clamp(min=1)
-        top = sc.masked_fill(train | others, float("-inf")).topk(10, dim=1).indices
-        found = ((top[:, :, None] == items[:, None, :]).any(1) & like).sum(1) / n_like.clamp(min=1)
-        tot["unread"] += float(unread[has].sum()); tot["top10"] += float(found[has].sum()); tot["n"] += int(has.sum())
-        if bestsellers is not None:
-            tot["generic"] += float(bestsellers[top[has]].float().mean(1).sum())
-            shown[top[has].flatten()] = True
-        low = (stars >= 1) & (stars <= 2)
-        pairs = like[:, :, None] & low[:, None, :]
-        n_pairs = pairs.sum((1, 2))
-        ok = (n_pairs > 0) & chosen
-        wins = (held[:, :, None] > held[:, None, :]).float() + 0.5 * (held[:, :, None] == held[:, None, :]).float()
-        tot["taste"] += float(((wins * pairs).sum((1, 2)) / n_pairs.clamp(min=1))[ok].sum()); tot["n_taste"] += int(ok.sum())
-    return dict(unread=100 * tot["unread"] / tot["n"], top10=100 * tot["top10"] / tot["n"], taste=100 * tot["taste"] / max(1, tot["n_taste"]),
-                generic=100 * tot["generic"] / tot["n"], spread=int(shown.sum()))
-
-
-def line(name, m, bestsellers=False):
-    text = f"   {name:<28} like outranks unread {m['unread']:5.1f}% | likes found in top 10 {m['top10']:4.1f}% | like outranks dislike {m['taste']:5.1f}%"
-    return text + (f" | top 10 that are bestsellers {m['generic']:4.1f}% | different books shown {m['spread']:,}" if bestsellers else "")
+def fit_frozen(B, pairs, n_readers, n_books):
+    """Readers fitted from zero with the books held still: what the API does, in batches."""
+    U = torch.zeros(n_readers, DIMS, device=dev)
+    for _ in range(READER_PASSES):
+        one_pass(U, B, *pairs, n_books, READER_RATE, frozen=True, batch=2048)
+    return U
 
 
 def own_taste(U, typical, share):
-    """scoring.own_taste for every reader at once: take `share` of each vector's shadow on the typical reader out."""
+    """scoring.own_taste for many readers at once."""
     unit = typical / typical.norm()
     return U - share * (U @ unit)[:, None] * unit
+
+
+def blend(U, B, n_books):
+    return LEAN * F.logsigmoid(U @ B[:n_books].T) + F.logsigmoid(U @ B[n_books:].T)
+
+
+@torch.no_grad()
+def nearest(B, n_books, keep):
+    """For every book, the `keep` books whose picks_up vectors point most nearly the same way."""
+    unit = F.normalize(B[:n_books], dim=1)
+    out = torch.zeros(n_books, keep, dtype=torch.int32, device=dev)
+    for a in range(0, n_books, 1024):
+        sims = unit[a:a + 1024] @ unit.T
+        sims[torch.arange(len(sims), device=dev), torch.arange(a, a + len(sims), device=dev)] = -2     # not itself
+        out[a:a + 1024] = sims.topk(keep, dim=1).indices.int()
+    return out
+
+
+# ---------------------------------------------------------------- scoring on held-out books
+
+
+@torch.no_grad()
+def score(data: Data, rank, which=2, bestsellers=None, near=None, per_book=0, first=None, size=192):
+    """Averaged over the sampled readers, on their held-out books:
+    shelved  a held-out book outranks a book the reader never shelved
+    top10    share of held-out likes (4-5 stars) that appear in the reader's top 10
+    taste    a held-out like outranks a held-out 1-2 star book
+    generic  share of the reader's top 10 that are bestsellers
+    spread   how many different books appear in anyone's top 10
+    `rank(start, readers)` gives every book's score for those readers. With `near`, only the
+    `per_book` nearest neighbours of the reader's own books can be ranked at all. `first`
+    scores only that many of the sampled readers."""
+    n = data.n_books
+    sample = data.sample[:first] if first else data.sample
+    tot = dict(shelved=0.0, n_shelved=0, top10=0.0, n=0, taste=0.0, n_taste=0, generic=0.0)
+    shown = torch.zeros(n, dtype=torch.bool, device=dev)
+    for a in range(0, len(sample), size):
+        who = sample[a:a + size]
+        rows, cols, part, st, _ = data.chunk(who)
+        c = len(who)
+        sc = rank(a, torch.from_numpy(who).to(dev)).float()
+        if near is not None:
+            allowed = torch.zeros(c, n, dtype=torch.bool, device=dev)
+            mine = part == 0
+            allowed[rows[mine][:, None].expand(-1, per_book), near[cols[mine], :per_book].long()] = True
+            sc = sc.masked_fill(~allowed, float("-inf"))
+        known = torch.zeros(c, n, dtype=torch.bool, device=dev)
+        known[rows, cols] = True
+        held = part == which
+        hrow, hcol, hst = rows[held], cols[held], st[held]
+        width = max(1, int(torch.bincount(hrow, minlength=c).max()))
+        pos = torch.arange(len(hrow), device=dev) - torch.searchsorted(hrow, torch.arange(c, device=dev))[hrow]
+        items = torch.zeros(c, width, dtype=torch.long, device=dev)
+        hstars = torch.full((c, width), -1, dtype=torch.long, device=dev)
+        items[hrow, pos], hstars[hrow, pos] = hcol, hst
+        valid, like, low = hstars >= 0, hstars >= 4, (hstars >= 1) & (hstars <= 2)
+        got = sc.gather(1, items)
+        srt = sc.masked_fill(known, float("inf")).sort(dim=1).values
+        below = (torch.searchsorted(srt, got.contiguous()) + torch.searchsorted(srt, got.contiguous(), right=True)) / 2
+        frac = below / (~known).sum(1, keepdim=True)
+        n_like, n_valid = like.sum(1), valid.sum(1)
+        tot["shelved"] += float(((frac * valid).sum(1) / n_valid.clamp(min=1))[n_valid > 0].sum()); tot["n_shelved"] += int((n_valid > 0).sum())
+        seen = known.clone()
+        seen[hrow, hcol] = False                                   # the held-out books may be recommended
+        top = sc.masked_fill(seen, float("-inf")).topk(10, dim=1).indices
+        has = n_like > 0
+        found = ((top[:, :, None] == items[:, None, :]) & like[:, None, :]).any(1).sum(1) / n_like.clamp(min=1)
+        tot["top10"] += float(found[has].sum()); tot["n"] += int(has.sum())
+        if bestsellers is not None:
+            tot["generic"] += float(bestsellers[top[has]].float().mean(1).sum())
+        shown[top[has].flatten()] = True
+        pairs = like[:, :, None] & low[:, None, :]
+        n_pairs = pairs.sum((1, 2))
+        ok = n_pairs > 0
+        wins = (got[:, :, None] > got[:, None, :]).float() + 0.5 * (got[:, :, None] == got[:, None, :]).float()
+        tot["taste"] += float(((wins * pairs).sum((1, 2)) / n_pairs.clamp(min=1))[ok].sum()); tot["n_taste"] += int(ok.sum())
+        del sc, known, srt, seen
+    return dict(shelved=100 * tot["shelved"] / max(1, tot["n_shelved"]), top10=100 * tot["top10"] / max(1, tot["n"]), taste=100 * tot["taste"] / max(1, tot["n_taste"]),
+                generic=100 * tot["generic"] / max(1, tot["n"]), spread=int(shown.sum()))
+
+
+def line(name, m):
+    return (f"   {name:<34} shelved outranks unshelved {m['shelved']:5.1f}% | likes found in top 10 {m['top10']:4.1f}% | like outranks dislike {m['taste']:5.1f}% | "
+            f"top 10 that are bestsellers {m['generic']:4.1f}% | different books shown {m['spread']:,}")
+
+
+@torch.no_grad()
+def few_books(data: Data, U_few, B, typical, bestsellers, near=None, per_book=0, size=192):
+    """Readers known only by FEW of their books (a new reader's shelf). Of their top 10 picks,
+    how many are books they really shelved, and how many are bestsellers?"""
+    n = data.n_books
+    real, generic, count = 0.0, 0.0, 0
+    for a in range(0, len(data.sample), size):
+        who = data.sample[a:a + size]
+        rows, cols, _, _, few = data.chunk(who)
+        c = len(who)
+        sc = blend(own_taste(U_few[a:a + c], typical, OWN_TASTE), B, n).float()
+        if near is not None:
+            allowed = torch.zeros(c, n, dtype=torch.bool, device=dev)
+            allowed[rows[few][:, None].expand(-1, per_book), near[cols[few], :per_book].long()] = True
+            sc = sc.masked_fill(~allowed, float("-inf"))
+        theirs = torch.zeros(c, n, dtype=torch.bool, device=dev)
+        theirs[rows, cols] = True
+        sc[rows[few], cols[few]] = float("-inf")                    # the few books themselves are never picks
+        top = sc.topk(10, dim=1).indices
+        real += float(theirs.gather(1, top).float().mean(1).sum())
+        generic += float(bestsellers[top].float().mean(1).sum())
+        count += c
+    return 100 * real / count, 100 * generic / count
 
 
 # ---------------------------------------------------------------- the three runs
 
 
 def main() -> int:
-    works, u, b, r = load_ratings()
-    data = Data(u, b, r, len(works))
-    n_users, n_books = data.n_users, data.n_books
-    print(f"device {dev}; {n_users:,} readers, {n_books:,} books, {len(u):,} ratings; {DIMS} numbers per vector, rate {RATE}", flush=True)
-    report = []
+    torch.manual_seed(0)
+    cat, reader, book, stars = load_pairs()
+    n_books = len(cat["books"])
+    data = Data(reader, book, stars, n_books)
+    n_readers = data.n_readers
+    log(f"device {dev}; {n_readers:,} readers, {n_books:,} books, {len(reader):,} pairs ({(stars > 0).mean():.0%} rated); {DIMS} numbers per vector, rate {RATE}")
+    report = [f"Trained {date.today().isoformat()} on {cat['source']}: {n_readers:,} readers, {n_books:,} books, {len(reader):,} reader-book pairs."]
 
-    # 1. How well does it predict ratings it has not seen, and how many passes is best?
-    best, t0 = dict(score=-1.0), time.time()
-
-    def check(done, U, B):
-        if done % 2:
-            return
-        rank = rankers(U, B, n_books)
-        value = score(data, rank["picks_up"], "val")["unread"] + score(data, rank["enjoys"], "val")["taste"]
-        if value > best["score"]:
-            best.update(score=value, passes=done, U=U.clone(), B=B.clone())
-
-    fit(events(*data.parts["train"], n_books), n_users, n_books, MAX_PASSES, RATE, after_pass=check)
-    passes = best["passes"]
-    report.append(f"Scores on each reader's last 10% of ratings ({passes} passes was best of {MAX_PASSES}; {time.time() - t0:.0f}s):")
-    for name, rank in rankers(best["U"], best["B"], n_books).items():
-        report.append(line(name, score(data, rank, "test")))
-    # The same blend with the typical reader's taste taken out of every reader before ranking.
-    tu, tb, tr = data.parts["train"]
-    liked = torch.bincount(tb[tr >= 4], minlength=n_books)
+    # 1. How well does it predict books it has not seen, and how many passes is best?
+    learn = data.tensors(data.part == 0)
+    liked = torch.bincount(learn[1][learn[2] >= 4].long(), minlength=n_books).to(dev)
     bestsellers = torch.zeros(n_books, dtype=torch.bool, device=dev)
     bestsellers[liked.topk(100).indices] = True
-    lean = "blend, lean 0.5"
-    report.append("\nTaking the typical reader's taste out before ranking (blend with lean 0.5; bestsellers = the 100 most-liked books):")
-    for share in SHARES:
-        ranked = rankers(own_taste(best["U"], best["U"].mean(0), share), best["B"], n_books)[lean]
-        report.append(line(f"share taken out {share}", score(data, ranked, "test", bestsellers=bestsellers), bestsellers=True))
+    U, B = fresh(n_readers, n_books)
+    best = dict(value=-1.0)
+    for done in range(1, MAX_PASSES + 1):
+        t0 = time.time()
+        one_pass(U, B, *learn, n_books, RATE)
+        if done % 2 == 0:
+            a = score(data, lambda _, who: U[who] @ B[:n_books].T, 1)
+            b = score(data, lambda _, who: U[who] @ B[n_books:].T, 1)
+            log(f"pass {done} ({time.time() - t0:.0f}s): picks_up shelved-outranks-unshelved {a['shelved']:.2f}%, enjoys like-outranks-dislike {b['taste']:.2f}%")
+            if a["shelved"] + b["taste"] > best["value"]:
+                best.update(value=a["shelved"] + b["taste"], passes=done, U=U.clone(), B=B.clone())
+        if not torch.isfinite(B).all():
+            print("training produced non-finite numbers; nothing written", file=sys.stderr)
+            return 1
+    passes, U, B = best["passes"], best["U"], best["B"]
+    typical = U.mean(0)
+    report.append(f"\nScores on held-out books of {len(data.sample):,} readers ({passes} passes was best of {MAX_PASSES}; bestsellers = the 100 most-liked books):")
+    report.append(line("picks_up alone", score(data, lambda _, who: U[who] @ B[:n_books].T, 2, bestsellers)))
+    report.append(line("enjoys alone", score(data, lambda _, who: U[who] @ B[n_books:].T, 2, bestsellers)))
+    report.append(line(f"blend, lean {LEAN}", score(data, lambda _, who: blend(U[who], B, n_books), 2, bestsellers)))
     print("\n".join(report), flush=True)
 
-    # 2. Readers who were never in training, fitted afterwards with the books frozen.
-    gen = torch.Generator().manual_seed(7)
-    new = torch.zeros(n_users, dtype=torch.bool)
-    new[torch.randperm(n_users, generator=gen)[: n_users // 10]] = True
-    sample = torch.zeros(n_users, dtype=torch.bool)
-    sample[new.nonzero()[:300, 0]] = True
-    new, sample = new.to(dev), sample.to(dev)
-    keep = ~new[tu]
-    U_old, frozen = fit(events(tu[keep], tb[keep], tr[keep], n_books), n_users, n_books, passes, RATE)
-    typical_old = U_old[~new].mean(0)
-    section = [f"\nNew readers (books trained without them; scored on {int(sample.sum())} of them, blend with lean 0.5):"]
-    section.append(line("had they been in training", score(data, rankers(best["U"], best["B"], n_books)[lean], "test", sample)))
-    mine = sample[tu]
-    U_batched, _ = fit(events(tu[mine], tb[mine], tr[mine], n_books), n_users, n_books, READER_PASSES, READER_RATE, frozen=frozen)
-    section.append(line("fitted here, books frozen", score(data, rankers(U_batched, frozen, n_books)[lean], "test", sample)))
-    # The same readers through the code the API runs.
-    keys = [w["key"] for w in works]
-    authors = [(w.get("author_key") or [w["key"]])[0] for w in works]
-    served = serving_model.build(keys, frozen[:n_books].tolist(), frozen[n_books:].tolist(), [0] * n_books, authors)
-    U_served = torch.zeros(n_users, DIMS, device=dev)
-    ptr, t0 = data.ptr["train"], time.time()
-    for reader in sample.nonzero()[:, 0].tolist():
-        rows, stars = tb[ptr[reader]:ptr[reader + 1]].tolist(), tr[ptr[reader]:ptr[reader + 1]].tolist()
-        history = [scoring.Event(keys[row], scoring.PICKS_UP, 1.0) for row in rows] + [scoring.Event(keys[row], scoring.ENJOYS, STARS[s]) for row, s in zip(rows, stars)]
-        U_served[reader] = torch.tensor(scoring.fit_reader(served, history, f"{reader}", READER_PASSES, READER_RATE, READER_FITS), device=dev)
-    per_reader = (time.time() - t0) / int(sample.sum()) * 1000
-    section.append(line(f"scoring.fit_reader, {READER_FITS} fits", score(data, rankers(U_served, frozen, n_books)[lean], "test", sample)))
-    section.append(f"   (scoring.fit_reader took {per_reader:.0f} ms per reader in plain Python)")
-    section.append("  the same fitted readers, with the typical reader's taste taken out by scoring.own_taste:")
+    # The same readers as the API sees them: fitted from zero with the books held still.
+    fitted = fit_frozen(B, data.of_sample(data.part == 0), len(data.sample), n_books)
+    section = ["\nThe same readers fitted from zero with the books held still (how the API serves everyone), the typical reader's taste taken out by a share:"]
     for share in SHARES:
-        U_own = torch.zeros(n_users, DIMS, device=dev)
-        for reader in sample.nonzero()[:, 0].tolist():
-            U_own[reader] = torch.tensor(scoring.own_taste(U_served[reader].tolist(), typical_old.tolist(), share), device=dev)
-        section.append(line(f"share taken out {share}", score(data, rankers(U_own, frozen, n_books)[lean], "test", sample, bestsellers=bestsellers), bestsellers=True))
-    # A reader who has only just started: the same readers, fitted from their first few ratings only.
-    for first in (8, 20):
-        fitted = {}
-        for reader in sample.nonzero()[:, 0].tolist():
-            rows, stars = tb[ptr[reader]:ptr[reader + 1]][:first].tolist(), tr[ptr[reader]:ptr[reader + 1]][:first].tolist()
-            history = [scoring.Event(keys[row], scoring.PICKS_UP, 1.0) for row in rows] + [scoring.Event(keys[row], scoring.ENJOYS, STARS[s]) for row, s in zip(rows, stars)]
-            fitted[reader] = scoring.fit_reader(served, history, f"{reader}", READER_PASSES, READER_RATE, READER_FITS)
-        section.append(f"  fitted from only their first {first} ratings:")
-        for share in SHARES:
-            U_own = torch.zeros(n_users, DIMS, device=dev)
-            for reader, vector in fitted.items():
-                U_own[reader] = torch.tensor(scoring.own_taste(vector, typical_old.tolist(), share), device=dev)
-            section.append(line(f"share taken out {share}", score(data, rankers(U_own, frozen, n_books)[lean], "test", sample, bestsellers=bestsellers), bestsellers=True))
+        ranked = lambda a, who, share=share: blend(own_taste(fitted[a:a + len(who)], typical, share), B, n_books)
+        section.append(line(f"share taken out {share}", score(data, ranked, 2, bestsellers)))
+    # Stage one of a pick: score only the neighbours of the reader's own books.
+    near = nearest(B, n_books, NEIGHBOURS_KEPT)
+    ranked = lambda a, who: blend(own_taste(fitted[a:a + len(who)], typical, OWN_TASTE), B, n_books)
+    section.append(f"\nScoring only candidates (the nearest neighbours of each of the reader's books), share taken out {OWN_TASTE}:")
+    section.append(line("every book scored", score(data, ranked, 2, bestsellers)))
+    for per_book in (10, 20, 30, 50):
+        section.append(line(f"{per_book} neighbours per book", score(data, ranked, 2, bestsellers, near, per_book)))
+    # A reader who has only just started: the same readers, known by FEW of their books.
+    few = fit_frozen(B, data.of_sample((data.part == 0) & data.few), len(data.sample), n_books)
+    section.append(f"\nReaders known by only {FEW} of their books: of their top 10 picks, how many did they really shelve, and how many are bestsellers?")
+    real, generic = few_books(data, few, B, typical, bestsellers)
+    section.append(f"   {'every book scored':<34} really shelved {real:4.1f}% | bestsellers {generic:4.1f}%")
+    for per_book in (10, 20, 30, 50):
+        real, generic = few_books(data, few, B, typical, bestsellers, near, per_book)
+        section.append(f"   {f'{per_book} neighbours per book':<34} really shelved {real:4.1f}% | bestsellers {generic:4.1f}%")
     print("\n".join(section), flush=True)
     report += section
 
-    # 3. The model that ships: every rating, the number of passes chosen above.
-    all_u, all_b, all_r = data.all
-    U, B = fit(events(all_u, all_b, all_r, n_books), n_users, n_books, passes, RATE)
+    # 2. The first few sampled readers again, through the code the API runs.
+    picks_up, enjoys = B[:n_books].cpu().numpy(), B[n_books:].cpu().numpy()
+    guess_rng = random.Random(0)
+    served = fitted.clone()
+    t0 = time.time()
+    for position, r in enumerate(data.sample[:SCORED_BY_API]):
+        lo, hi = data.ptr[r], data.ptr[r + 1]
+        mine = np.flatnonzero(data.part[lo:hi] == 0) + lo
+        books = {str(row): scoring.Trained(int(row), 0, "", picks_up[row].tolist(), enjoys[row].tolist()) for row in data.book[mine]}
+        events = [scoring.Event(str(row), scoring.PICKS_UP, 1.0) for row in data.book[mine]]
+        events += [scoring.Event(str(row), scoring.ENJOYS, STARS[int(s)]) for row, s in zip(data.book[mine], data.stars[mine]) if s > 0]
+        guesses = [picks_up[row].tolist() for row in guess_rng.sample(range(n_books), GUESSES)]
+        served[position] = torch.tensor(scoring.fit_reader(events, books, guesses, DIMS, str(r), READER_PASSES, READER_RATE, READER_FITS), device=dev)
+    per_reader = (time.time() - t0) / SCORED_BY_API * 1000
+    section = [f"\nThe first {SCORED_BY_API} of those readers, fitted two ways (candidates: {NEIGHBOURS_USED} neighbours per book, share taken out {OWN_TASTE}):"]
+    for name, vectors in (("this file, in batches", fitted), (f"scoring.fit_reader, {READER_FITS} fits", served)):
+        ranked = lambda a, who, vectors=vectors: blend(own_taste(vectors[a:a + len(who)], typical, OWN_TASTE), B, n_books)
+        section.append(line(name, score(data, ranked, 2, bestsellers, near, NEIGHBOURS_USED, first=SCORED_BY_API)))
+    section.append(f"   (scoring.fit_reader took {per_reader:.0f} ms per reader in plain Python)")
+    print("\n".join(section), flush=True)
+    report += section
+    del best, fitted, few, served, near
+
+    # 3. The model that ships: every pair, the number of passes chosen above.
+    everything = data.tensors(np.ones(len(reader), dtype=bool))
+    U, B = fresh(n_readers, n_books)
+    for done in range(1, passes + 1):
+        one_pass(U, B, *everything, n_books, RATE)
+        log(f"final run: pass {done} of {passes}")
     if not torch.isfinite(B).all():
         print("training produced non-finite numbers; nothing written", file=sys.stderr)
         return 1
-    likes = torch.bincount(all_b[all_r >= 4], minlength=n_books).tolist()
-    folder = CATALOG.parent
-    (folder / "vectors.bin").write_bytes(B.cpu().numpy().astype("<f2").tobytes())      # picks_up table, then enjoys table
-    meta = dict(keys=keys, authors=authors, likes=likes, typical=U.mean(0).tolist(), dims=DIMS, made=date.today().isoformat(), source="goodbooks-10k",
-                trained=dict(readers=n_users, ratings=len(u), passes=passes, rate=RATE, reader_passes=READER_PASSES, reader_rate=READER_RATE, reader_fits=READER_FITS, own_taste=OWN_TASTE))
-    (folder / "vectors.json").write_text(json.dumps(meta, separators=(",", ":")))
+    near = nearest(B, n_books, NEIGHBOURS_KEPT)
+    likes = torch.bincount(everything[1][everything[2] >= 4].long(), minlength=n_books)
+    MODEL.mkdir(parents=True, exist_ok=True)
+    (MODEL / "vectors.bin").write_bytes(B.cpu().numpy().astype("<f2").tobytes())       # every picks_up vector, then every enjoys vector
+    (MODEL / "neighbours.bin").write_bytes(near.cpu().numpy().astype("<i4").tobytes())
+    meta = dict(made=date.today().isoformat(), source=cat["source"], catalog_made=cat["made"], dims=DIMS, books=n_books, neighbours=NEIGHBOURS_KEPT,
+                typical=U.mean(0).tolist(), popular=likes.topk(min(POPULAR, n_books)).indices.tolist(),
+                trained=dict(readers=n_readers, pairs=len(reader), passes=passes, rate=RATE, batch=BATCH, reader_passes=READER_PASSES, reader_rate=READER_RATE,
+                             reader_fits=READER_FITS, guesses=GUESSES, lean=LEAN, own_taste=OWN_TASTE, neighbours_used=NEIGHBOURS_USED))
+    (MODEL / "model.json").write_text(json.dumps(meta, separators=(",", ":")))
     (HERE / "training" / "last_run.txt").write_text("\n".join(report) + "\n")
-    size = sum((folder / name).stat().st_size for name in ("vectors.bin", "vectors.json")) / 1e6
-    print(f"\nwrote {n_books:,} books to recommender/model/vectors.bin and vectors.json ({size:.1f} MB); scores saved to recommender/training/last_run.txt")
+    size = sum((MODEL / name).stat().st_size for name in ("vectors.bin", "neighbours.bin", "model.json")) / 1e6
+    log(f"wrote {n_books:,} books to recommender/data/model/ ({size:.0f} MB); scores saved to recommender/training/last_run.txt")
     return 0
 
 

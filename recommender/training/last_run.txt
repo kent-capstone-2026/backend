@@ -1,38 +1,31 @@
-Scores on each reader's last 10% of ratings (8 passes was best of 16; 47s):
-   picks_up                     like outranks unread  88.5% | likes found in top 10  3.0% | like outranks dislike  53.8%
-   enjoys                       like outranks unread  67.6% | likes found in top 10  1.1% | like outranks dislike  70.3%
-   blend, lean 0.25             like outranks unread  87.8% | likes found in top 10  2.9% | like outranks dislike  66.4%
-   blend, lean 0.5              like outranks unread  88.6% | likes found in top 10  3.2% | like outranks dislike  63.5%
-   blend, lean 1.0              like outranks unread  88.8% | likes found in top 10  3.3% | like outranks dislike  60.8%
-   blend, lean 2.0              like outranks unread  88.7% | likes found in top 10  3.5% | like outranks dislike  58.6%
+Trained 2026-11-23 on UCSD Goodreads Book Graph (2017): 876,145 readers, 406,202 books, 207,594,144 reader-book pairs.
 
-Taking the typical reader's taste out before ranking (blend with lean 0.5; bestsellers = the 100 most-liked books):
-   share taken out 0.0          like outranks unread  88.6% | likes found in top 10  3.2% | like outranks dislike  63.5% | top 10 that are bestsellers 49.4% | different books shown 3,634
-   share taken out 0.25         like outranks unread  88.2% | likes found in top 10  3.1% | like outranks dislike  64.6% | top 10 that are bestsellers 36.7% | different books shown 4,606
-   share taken out 0.5          like outranks unread  86.7% | likes found in top 10  2.9% | like outranks dislike  64.4% | top 10 that are bestsellers 24.9% | different books shown 5,579
-   share taken out 0.75         like outranks unread  83.6% | likes found in top 10  2.5% | like outranks dislike  62.9% | top 10 that are bestsellers 15.6% | different books shown 6,414
-   share taken out 1.0          like outranks unread  78.6% | likes found in top 10  2.1% | like outranks dislike  60.2% | top 10 that are bestsellers  9.1% | different books shown 7,047
+Scores on held-out books of 3,000 readers (6 passes was best of 12; bestsellers = the 100 most-liked books):
+   picks_up alone                     shelved outranks unshelved  98.6% | likes found in top 10  9.3% | like outranks dislike  58.7% | top 10 that are bestsellers 51.0% | different books shown 3,992
+   enjoys alone                       shelved outranks unshelved  79.7% | likes found in top 10  1.4% | like outranks dislike  77.5% | top 10 that are bestsellers 10.6% | different books shown 1,236
+   blend, lean 0.5                    shelved outranks unshelved  97.9% | likes found in top 10  3.6% | like outranks dislike  76.1% | top 10 that are bestsellers 27.9% | different books shown 2,257
 
-New readers (books trained without them; scored on 300 of them, blend with lean 0.5):
-   had they been in training    like outranks unread  89.1% | likes found in top 10  2.5% | like outranks dislike  67.1%
-   fitted here, books frozen    like outranks unread  89.2% | likes found in top 10  3.2% | like outranks dislike  69.4%
-   scoring.fit_reader, 8 fits   like outranks unread  89.3% | likes found in top 10  3.0% | like outranks dislike  68.7%
-   (scoring.fit_reader took 80 ms per reader in plain Python)
-  the same fitted readers, with the typical reader's taste taken out by scoring.own_taste:
-   share taken out 0.0          like outranks unread  89.3% | likes found in top 10  3.0% | like outranks dislike  68.7% | top 10 that are bestsellers 54.4% | different books shown 503
-   share taken out 0.25         like outranks unread  88.9% | likes found in top 10  2.9% | like outranks dislike  70.0% | top 10 that are bestsellers 42.8% | different books shown 662
-   share taken out 0.5          like outranks unread  87.4% | likes found in top 10  2.8% | like outranks dislike  70.7% | top 10 that are bestsellers 30.2% | different books shown 810
-   share taken out 0.75         like outranks unread  84.2% | likes found in top 10  2.3% | like outranks dislike  69.5% | top 10 that are bestsellers 18.8% | different books shown 941
-   share taken out 1.0          like outranks unread  78.8% | likes found in top 10  2.1% | like outranks dislike  66.8% | top 10 that are bestsellers 11.0% | different books shown 1,060
-  fitted from only their first 8 ratings:
-   share taken out 0.0          like outranks unread  81.9% | likes found in top 10  2.8% | like outranks dislike  62.8% | top 10 that are bestsellers 73.6% | different books shown 360
-   share taken out 0.25         like outranks unread  82.0% | likes found in top 10  2.4% | like outranks dislike  64.0% | top 10 that are bestsellers 62.4% | different books shown 492
-   share taken out 0.5          like outranks unread  81.5% | likes found in top 10  2.3% | like outranks dislike  63.9% | top 10 that are bestsellers 46.9% | different books shown 647
-   share taken out 0.75         like outranks unread  79.7% | likes found in top 10  1.8% | like outranks dislike  63.1% | top 10 that are bestsellers 30.7% | different books shown 813
-   share taken out 1.0          like outranks unread  74.3% | likes found in top 10  1.5% | like outranks dislike  62.4% | top 10 that are bestsellers 14.1% | different books shown 999
-  fitted from only their first 20 ratings:
-   share taken out 0.0          like outranks unread  83.1% | likes found in top 10  3.4% | like outranks dislike  64.1% | top 10 that are bestsellers 68.8% | different books shown 367
-   share taken out 0.25         like outranks unread  83.1% | likes found in top 10  3.0% | like outranks dislike  64.9% | top 10 that are bestsellers 58.8% | different books shown 476
-   share taken out 0.5          like outranks unread  82.5% | likes found in top 10  2.8% | like outranks dislike  65.6% | top 10 that are bestsellers 44.3% | different books shown 629
-   share taken out 0.75         like outranks unread  80.5% | likes found in top 10  2.5% | like outranks dislike  65.5% | top 10 that are bestsellers 28.8% | different books shown 811
-   share taken out 1.0          like outranks unread  75.3% | likes found in top 10  2.0% | like outranks dislike  63.1% | top 10 that are bestsellers 12.8% | different books shown 1,006
+The same readers fitted from zero with the books held still (how the API serves everyone), the typical reader's taste taken out by a share:
+   share taken out 0.0                shelved outranks unshelved  98.0% | likes found in top 10  4.4% | like outranks dislike  76.9% | top 10 that are bestsellers 30.0% | different books shown 2,315
+   share taken out 0.25               shelved outranks unshelved  97.6% | likes found in top 10  4.6% | like outranks dislike  76.2% | top 10 that are bestsellers 26.0% | different books shown 3,400
+   share taken out 0.5                shelved outranks unshelved  96.4% | likes found in top 10  4.9% | like outranks dislike  75.2% | top 10 that are bestsellers 20.2% | different books shown 4,838
+   share taken out 0.75               shelved outranks unshelved  93.2% | likes found in top 10  4.6% | like outranks dislike  72.2% | top 10 that are bestsellers 12.6% | different books shown 6,621
+
+Scoring only candidates (the nearest neighbours of each of the reader's books), share taken out 0.5:
+   every book scored                  shelved outranks unshelved  96.4% | likes found in top 10  4.9% | like outranks dislike  75.2% | top 10 that are bestsellers 20.2% | different books shown 4,838
+   10 neighbours per book             shelved outranks unshelved  81.2% | likes found in top 10  8.2% | like outranks dislike  68.9% | top 10 that are bestsellers 25.7% | different books shown 6,386
+   20 neighbours per book             shelved outranks unshelved  85.7% | likes found in top 10  7.1% | like outranks dislike  71.1% | top 10 that are bestsellers 26.1% | different books shown 6,068
+   30 neighbours per book             shelved outranks unshelved  88.0% | likes found in top 10  6.7% | like outranks dislike  72.0% | top 10 that are bestsellers 26.0% | different books shown 5,860
+   50 neighbours per book             shelved outranks unshelved  90.3% | likes found in top 10  6.0% | like outranks dislike  73.1% | top 10 that are bestsellers 24.3% | different books shown 5,560
+
+Readers known by only 8 of their books: of their top 10 picks, how many did they really shelve, and how many are bestsellers?
+   every book scored                  really shelved 36.7% | bestsellers 43.9%
+   10 neighbours per book             really shelved 45.6% | bestsellers 33.7%
+   20 neighbours per book             really shelved 44.8% | bestsellers 39.2%
+   30 neighbours per book             really shelved 44.4% | bestsellers 41.8%
+   50 neighbours per book             really shelved 42.9% | bestsellers 42.5%
+
+The first 200 of those readers, fitted two ways (candidates: 30 neighbours per book, share taken out 0.5):
+   this file, in batches              shelved outranks unshelved  88.3% | likes found in top 10  4.3% | like outranks dislike  69.6% | top 10 that are bestsellers 17.8% | different books shown 1,131
+   scoring.fit_reader, 8 fits         shelved outranks unshelved  88.3% | likes found in top 10  4.7% | like outranks dislike  68.5% | top 10 that are bestsellers 17.6% | different books shown 1,139
+   (scoring.fit_reader took 276 ms per reader in plain Python)

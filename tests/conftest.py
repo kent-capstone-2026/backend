@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import create_engine, make_url, text  # noqa: E402
 from sqlalchemy.exc import OperationalError  # noqa: E402
 from sqlmodel import Session, SQLModel  # noqa: E402
+from sqlmodel import select as sqlmodel_select  # noqa: E402
 
 import books  # noqa: E402
 import database  # noqa: E402
@@ -179,15 +180,48 @@ def shelf_search(monkeypatch):
     return fake
 
 
-@pytest.fixture
-def tiny_model(monkeypatch):
-    """Stands in for the trained book vectors: eight books with four numbers each, small
-    enough to reason about. Books 1-4 share one taste and books 5-8 another."""
-    from recommender import model as trained
+class TinyModel:
+    """The tiny trained model of the `tiny_model` fixture, as the tests want to see it."""
 
-    keys = [f"/works/OLREC{n}W" for n in range(1, 9)]
+    def __init__(self, book_ids: list[int], vectors: list[list[float]], neighbours: list[list[int]]):
+        from recommender.scoring import Trained
+
+        self.dims = len(vectors[0])
+        self.book_ids = book_ids
+        self.keys = [f"/works/OLREC{n}W" for n in range(1, len(vectors) + 1)]
+        # Rounded the way the database rounds them (2-byte floats), so tests can compare exactly.
+        from recommender import store
+
+        self.books = [Trained(row, book_ids[row], f"OLAUTHOR{row}A", store.unpack(store.pack(v)), store.unpack(store.pack(v)), tuple(neighbours[row])) for row, v in enumerate(vectors)]
+        self.by_key = dict(zip(self.keys, self.books))
+        self.guesses = [book.picks_up for book in self.books]
+
+
+def load_tiny_model(session, typical=(0.0, 0.0, 0.0, 0.0), aliases=()) -> TinyModel:
+    """Eight books with four numbers each, small enough to reason about: books 1-4 share one
+    taste and books 5-8 another, and each book's neighbours are the others, nearest first.
+    `aliases` are (another work key, row) pairs. Loaded through the same code the real loader uses."""
+    from recommender import scoring, store
+
+    rows = [models.Book(book_name=f"Book {n}", open_library_key=f"/works/OLREC{n}W", cover_id=100 + n, first_publish_year=2000 + n) for n in range(1, 9)]
+    session.add_all([row for row in rows if session.exec(sqlmodel_select(models.Book).where(models.Book.open_library_key == row.open_library_key)).first() is None])
+    session.commit()
+    ids = [session.exec(sqlmodel_select(models.Book.id).where(models.Book.open_library_key == f"/works/OLREC{n}W")).one() for n in range(1, 9)]
     first, second = [2.0, 0.0, 0.4, 0.0], [0.0, 2.0, 0.0, 0.4]
     vectors = [[v + 0.05 * n for v in (first if n < 4 else second)] for n in range(8)]
-    model = trained.build(keys, vectors, vectors, likes=[10, 80, 30, 40, 70, 60, 50, 20], authors=[f"OLAUTHOR{n}A" for n in range(8)])
-    monkeypatch.setattr(trained, "load", lambda: model)
-    return model
+
+    def cosine(a, b):
+        return scoring.dot(a, b) / (scoring.dot(a, a) * scoring.dot(b, b)) ** 0.5
+
+    neighbours = [sorted((other for other in range(8) if other != row), key=lambda other: -cosine(vectors[row], vectors[other])) for row in range(8)]
+    likes = [10, 80, 30, 40, 70, 60, 50, 20]
+    popular = sorted(range(8), key=lambda row: -likes[row])
+    store.replace(session, "2026-01-01", "tests", 4, list(typical), popular, ((row, ids[row], f"OLAUTHOR{row}A", store.pack(vectors[row]), store.pack(vectors[row]), neighbours[row]) for row in range(8)), aliases)
+    session.commit()
+    return TinyModel(ids, vectors, neighbours)
+
+
+@pytest.fixture
+def tiny_model(session):
+    """Stands in for the trained model: see load_tiny_model."""
+    return load_tiny_model(session)

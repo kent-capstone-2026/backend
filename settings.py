@@ -102,8 +102,8 @@ class Settings:
     scan_max_upload_mb: int = int(os.environ.get("SCAN_MAX_UPLOAD_MB", "15"))
     scan_max_photos: int = int(os.environ.get("SCAN_MAX_PHOTOS", "6"))
     # Recommendations (recommender/). How far ranking leans toward "would pick it up" over
-    # "would enjoy it" (scoring.blend), how many catalog books a shelf needs before picks are
-    # personal, and how a reader's vector is fitted (scoring.fit_reader). Passes and rate were
+    # "would enjoy it" (scoring.blend), how many books the model must know on a shelf before
+    # picks are personal, and how a reader's vector is fitted (scoring.fit_reader). Passes and rate were
     # chosen on held-out readers; see recommender/training/README.md before changing them.
     recommender_lean: float = float(os.environ.get("RECOMMENDER_LEAN", "0.5"))
     recommender_min_books: int = int(os.environ.get("RECOMMENDER_MIN_BOOKS", "5"))
@@ -116,6 +116,14 @@ class Settings:
     # (scoring.own_taste): 0 ranks on the whole vector and gives everyone the same bestsellers,
     # 1 ranks only on how the reader differs. Chosen on held-out readers (training/README.md).
     recommender_own_taste: float = float(os.environ.get("RECOMMENDER_OWN_TASTE", "0.5"))
+    # Stage one of a pick (scoring.candidates): how many nearest neighbours of each of the
+    # reader's books become candidates, and how many of their books are used at most (a
+    # shelf of thousands would otherwise make tens of thousands of candidates). Fewer
+    # neighbours keep the picks closer to the shelf; chosen on held-out readers.
+    recommender_neighbours: int = int(os.environ.get("RECOMMENDER_NEIGHBOURS", "30"))
+    recommender_seeds: int = int(os.environ.get("RECOMMENDER_SEEDS", "150"))
+    # How many random books are fetched per request to serve as the fit's guessed "no"s.
+    recommender_guesses: int = int(os.environ.get("RECOMMENDER_GUESSES", "256"))
     # Vercel Blob holds the photos while a scan is reviewed. The SDK reads BLOB_READ_WRITE_TOKEN
     # itself; BLOB_ACCESS must match the store ("private" or "public").
     blob_token: str = os.environ.get("BLOB_READ_WRITE_TOKEN", "")
