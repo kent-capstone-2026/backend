@@ -19,6 +19,7 @@ from book_page import router as book_page_router
 from trivia import router as trivia_router
 from library import router as library_router
 from open_library import cover_url, search_isbn
+from recommender import model as recommender_model
 from recommender.routes import router as recommender_router
 from scans.routes import router as scans_router
 from settings import settings
@@ -92,7 +93,16 @@ def read_root():
 def health(session: Session = Depends(get_session)):
     from scans.routes import readers_online
 
-    return {"status": "ok", "mail": mail.delivery_kind(), "scan_model": settings.scan_model, "photo_storage": storage.configured(), "readers_online": readers_online(session)}
+    # How many books the recommender's model files hold; 0 means this deployment can't read them.
+    trained = recommender_model.load()
+    return {
+        "status": "ok",
+        "mail": mail.delivery_kind(),
+        "scan_model": settings.scan_model,
+        "photo_storage": storage.configured(),
+        "readers_online": readers_online(session),
+        "recommender_books": len(trained.keys) if trained else 0,
+    }
 
 
 @app.get("/items/{item_id}")

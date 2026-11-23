@@ -253,6 +253,12 @@ def test_no_model_files_means_no_picks(client, monkeypatch):
     assert client.get("/recommendations").json() == {"mode": "popular", "picks": []}
 
 
+def test_health_says_how_many_books_the_model_holds(anon_client, tiny_model, monkeypatch):
+    assert anon_client.get("/health").json()["recommender_books"] == 8
+    monkeypatch.setattr(trained, "load", lambda: None)
+    assert anon_client.get("/health").json()["recommender_books"] == 0
+
+
 def test_recommendations_need_a_signed_in_reader(anon_client):
     assert anon_client.get("/recommendations").status_code == 401
 
