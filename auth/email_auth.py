@@ -189,22 +189,22 @@ def _deliver(user: User, code: str, purpose: str) -> None:
     minutes = settings.email_code_minutes
     greeting = f"Hi {user.first_name}," if user.first_name else "Hi,"
     if purpose == PASSWORD_RESET:
-        subject = "Reset your Bettereads password"
+        subject = "Reset your Bookbinding password"
         text = (
             f"{greeting}\n\n"
             f"Your password reset code is {code}. It expires in {minutes} minutes and works once.\n\n"
             "If you didn't ask to reset your password, you can ignore this email; your password "
             "stays as it is.\n\n"
-            "— Bettereads"
+            "— Bookbinding"
         )
     else:
-        subject = "Your Bettereads sign-in code"
+        subject = "Your Bookbinding sign-in code"
         text = (
             f"{greeting}\n\n"
-            f"Your Bettereads sign-in code is {code}. It expires in {minutes} minutes and works once.\n\n"
+            f"Your Bookbinding sign-in code is {code}. It expires in {minutes} minutes and works once.\n\n"
             "If you didn't try to sign in, you can ignore this email. Someone may have typed your "
             "address by mistake; without this code they can't get in.\n\n"
-            "— Bettereads"
+            "— Bookbinding"
         )
     try:
         mail.mailer.send(to=user.email, subject=subject, text=text)

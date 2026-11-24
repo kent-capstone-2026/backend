@@ -292,7 +292,7 @@ class SearchCache(SQLModel, table=True):
 
 
 class AudibleAccount(SQLModel, table=True):
-    """A user's Audible account, linked by signing in on Amazon's own page. Bookbinder is
+    """A user's Audible account, linked by signing in on Amazon's own page. Bookbinding is
     registered on the account as an Audible device (it shows in Amazon's device list), and
     the tokens that registration returned are kept here encrypted (see audible_link.py)."""
 

@@ -371,5 +371,5 @@ def build_client(api_key: str, base_url: str) -> AsyncOpenAI:
         max_retries=3,
         timeout=600,
         # OpenRouter shows these on its dashboard; harmless anywhere else.
-        default_headers={"HTTP-Referer": "https://bettereads.app", "X-Title": "Bettereads"},
+        default_headers={"HTTP-Referer": "https://bettereads.app", "X-Title": "Bookbinding"},
     )

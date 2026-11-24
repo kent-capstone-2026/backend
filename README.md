@@ -204,6 +204,6 @@ API Audible's own apps use, through the `audible` package (AGPL-3.0):
    unchanged. Podcasts, periodicals and the parts of multi-part books are skipped.
 5. `DELETE /audible/account` deregisters the device at Amazon (best effort) and deletes the row.
 
-Bookbinder never sees the Amazon password and holds no client registration of its own: it acts
+Bookbinding never sees the Amazon password and holds no client registration of its own: it acts
 as an Audible device on the user's account, which Amazon tolerates but does not document. Tests
 fake the three network calls (`register_device`, `deregister_device`, `fetch_items`).

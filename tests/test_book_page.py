@@ -91,13 +91,13 @@ def test_buy_links_cover_every_format(client, open_library):
 
 def test_amazon_links_carry_the_associate_tag_when_set(client, open_library, monkeypatch):
     import_dune(client, open_library)
-    monkeypatch.setattr(settings_module.settings, "amazon_associate_tag", "bettereads-20")
+    monkeypatch.setattr(settings_module.settings, "amazon_associate_tag", "bookbinding-20")
 
     links = client.get("/books/works/OL893414W").json()["buy_links"]
 
     amazon_links = [link["url"] for link in links if link["retailer"] in ("Amazon", "Kindle")]
     assert len(amazon_links) == 2
-    assert all(url.endswith("&tag=bettereads-20") for url in amazon_links)
+    assert all(url.endswith("&tag=bookbinding-20") for url in amazon_links)
     assert all("tag=" not in link["url"] for link in links if link["retailer"] not in ("Amazon", "Kindle"))
 
 

@@ -69,10 +69,10 @@ class Settings:
     smtp_username: str = os.environ.get("SMTP_USERNAME", "")
     smtp_password: str = os.environ.get("SMTP_PASSWORD", "")
     smtp_starttls: bool = field(default_factory=lambda: os.environ.get("SMTP_STARTTLS", "true").strip().lower() not in {"0", "false", "no", "off"})
-    mail_from: str = os.environ.get("MAIL_FROM", "Bettereads <no-reply@bettereads.app>")
+    mail_from: str = os.environ.get("MAIL_FROM", "Bookbinding <no-reply@bettereads.app>")
     # Enables POST /auth/dev, a password-less sign-in for local development only.
     dev_login: bool = field(default_factory=lambda: _flag("AUTH_DEV_LOGIN"))
-    # Amazon Associates tracking id (e.g. "bettereads-20"), added to Amazon and Kindle buy links on
+    # Amazon Associates tracking id (e.g. "bookbinding-20"), added to Amazon and Kindle buy links on
     # book pages. Empty sends plain links.
     amazon_associate_tag: str = os.environ.get("AMAZON_ASSOCIATE_TAG", "")
     # --- Shelf scanning -----------------------------------------------------------
