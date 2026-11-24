@@ -139,7 +139,8 @@ def import_books(session: Session, docs: list[dict]) -> dict[str, Book]:
     links = []
     for book in new_books:
         doc = by_key[book.open_library_key]
-        for key in doc.get("author_key", []):
+        # Open Library sometimes lists the same author twice on one work.
+        for key in dict.fromkeys(doc.get("author_key", [])):
             if key in authors:
                 links.append(BookAuthor(book_id=book.id, author_id=authors[key].id))
     if links:

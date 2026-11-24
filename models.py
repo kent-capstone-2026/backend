@@ -2,7 +2,8 @@ import uuid
 from datetime import date, datetime, timezone
 from enum import Enum
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, LargeBinary, UniqueConstraint, text
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Integer, LargeBinary, UniqueConstraint, text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlmodel import Field, SQLModel
 
 
@@ -291,7 +292,7 @@ class SearchCache(SQLModel, table=True):
 
 
 class AudibleAccount(SQLModel, table=True):
-    """A user's Audible account, linked by signing in on Amazon's own page. Bookbinder is
+    """A user's Audible account, linked by signing in on Amazon's own page. Bookbinding is
     registered on the account as an Audible device (it shows in Amazon's device list), and
     the tokens that registration returned are kept here encrypted (see audible_link.py)."""
 
@@ -446,3 +447,61 @@ class PostComment(SQLModel, table=True):
     parent_id: uuid.UUID | None = Field(default=None, foreign_key="postcomment.id", ondelete="CASCADE")
     text: str
     created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class DismissedPick(SQLModel, table=True):
+    """A recommended book a reader answered "Not for me". It is never recommended to them
+    again, and it counts as a book they would not pick up (recommender/signals.py)."""
+
+    user_id: uuid.UUID = Field(foreign_key="user.id", primary_key=True, ondelete="CASCADE")
+    book_id: int = Field(foreign_key="book.id", primary_key=True)
+    created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class TrainedModel(SQLModel, table=True):
+    """The recommender's trained model that is loaded right now: one row, id 1. The books it
+    knows are in BookVector. Written by `python -m recommender.cli load`, read by
+    recommender/store.py."""
+
+    id: int = Field(default=1, primary_key=True)
+    # The day it was trained, and what it was trained on.
+    made: str
+    source: str
+    # How many numbers a vector has, how many books the model knows, and how many nearest
+    # neighbours each book lists.
+    dims: int
+    books: int
+    neighbours: int
+    # The average of the trained readers' vectors: `dims` 4-byte floats (scoring.own_taste).
+    typical: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    # The most-liked books as BookVector rows, best first: what a reader is shown while their
+    # shelf is too short to go on.
+    popular: list[int] = Field(sa_column=Column(ARRAY(Integer), nullable=False))
+    loaded_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
+
+
+class BookVector(SQLModel, table=True):
+    """What training learned about one book. `row` is the book's number in the trained model;
+    `neighbours` names other books by theirs."""
+
+    row: int = Field(sa_column=Column(Integer, primary_key=True, autoincrement=False))
+    book_id: int = Field(foreign_key="book.id", unique=True)
+    # The first author's Open Library key, so one author cannot fill a list of picks.
+    author: str
+    # One vector per outcome ("would pick it up", "would enjoy it"): `dims` 2-byte floats each.
+    picks_up: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    enjoys: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
+    # The books read by the most similar readers, nearest first.
+    neighbours: list[int] = Field(sa_column=Column(ARRAY(Integer), nullable=False))
+
+
+class WorkAlias(SQLModel, table=True):
+    """Another Open Library key for a trained book. Open Library often has one book as several
+    works (duplicates nobody merged yet), and a reader's shelf may hold any of them; every
+    key the catalog recognised as the same book points at its BookVector row here.
+
+    `row` is deliberately not a foreign key: the two tables are only ever rewritten together
+    (recommender/store.py), and the check would cost a lookup for each of half a million rows."""
+
+    open_library_key: str = Field(primary_key=True)
+    row: int

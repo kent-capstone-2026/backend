@@ -91,13 +91,13 @@ def test_buy_links_cover_every_format(client, open_library):
 
 def test_amazon_links_carry_the_associate_tag_when_set(client, open_library, monkeypatch):
     import_dune(client, open_library)
-    monkeypatch.setattr(settings_module.settings, "amazon_associate_tag", "bettereads-20")
+    monkeypatch.setattr(settings_module.settings, "amazon_associate_tag", "bookbinding-20")
 
     links = client.get("/books/works/OL893414W").json()["buy_links"]
 
     amazon_links = [link["url"] for link in links if link["retailer"] in ("Amazon", "Kindle")]
     assert len(amazon_links) == 2
-    assert all(url.endswith("&tag=bettereads-20") for url in amazon_links)
+    assert all(url.endswith("&tag=bookbinding-20") for url in amazon_links)
     assert all("tag=" not in link["url"] for link in links if link["retailer"] not in ("Amazon", "Kindle"))
 
 
@@ -135,3 +135,38 @@ def test_failed_work_lookup_is_not_cached(client, open_library, works):
     works.error = None
 
     assert client.get("/books/works/OL893414W").json()["description"] == "A desert planet."
+
+
+def test_a_book_can_be_rated_rerated_and_unrated(client, open_library):
+    import_dune(client, open_library)
+    assert client.get("/books/works/OL893414W").json()["my_rating"] is None
+
+    assert client.put("/books/works/OL893414W/rating", json={"rating": 4}).status_code == 204
+    assert client.get("/books/works/OL893414W").json()["my_rating"] == 4
+    assert client.put("/books/works/OL893414W/rating", json={"rating": 2}).status_code == 204
+    assert client.get("/books/works/OL893414W").json()["my_rating"] == 2
+    assert client.put("/books/works/OL893414W/rating", json={"rating": None}).status_code == 204
+    assert client.get("/books/works/OL893414W").json()["my_rating"] is None
+    # Taking back a rating that isn't there is harmless.
+    assert client.put("/books/works/OL893414W/rating", json={"rating": None}).status_code == 204
+
+
+def test_ratings_are_one_to_five_stars(client, open_library):
+    import_dune(client, open_library)
+    assert client.put("/books/works/OL893414W/rating", json={"rating": 0}).status_code == 422
+    assert client.put("/books/works/OL893414W/rating", json={"rating": 6}).status_code == 422
+
+
+def test_an_unknown_book_cannot_be_rated(client):
+    assert client.put("/books/works/OL0W/rating", json={"rating": 5}).status_code == 404
+
+
+def test_a_rating_counts_toward_the_readers_picks(client, session, user, open_library):
+    from recommender import signals
+    from recommender.scoring import ENJOYS
+
+    import_dune(client, open_library)
+    client.put("/books/works/OL893414W/rating", json={"rating": 5})
+    history = signals.history(session, user.id)
+    assert [(e.key, e.truth) for e in history.events if e.outcome == ENJOYS] == [("/works/OL893414W", 1.0)]
+    assert history.loved == {"/works/OL893414W"} and history.shelf == set()

@@ -1,0 +1,31 @@
+Trained 2026-11-23 on UCSD Goodreads Book Graph (2017): 876,145 readers, 406,202 books, 207,594,144 reader-book pairs.
+
+Scores on held-out books of 3,000 readers (6 passes was best of 12; bestsellers = the 100 most-liked books):
+   picks_up alone                     shelved outranks unshelved  98.6% | likes found in top 10  9.3% | like outranks dislike  58.7% | top 10 that are bestsellers 51.0% | different books shown 3,992
+   enjoys alone                       shelved outranks unshelved  79.7% | likes found in top 10  1.4% | like outranks dislike  77.5% | top 10 that are bestsellers 10.6% | different books shown 1,236
+   blend, lean 0.5                    shelved outranks unshelved  97.9% | likes found in top 10  3.6% | like outranks dislike  76.1% | top 10 that are bestsellers 27.9% | different books shown 2,257
+
+The same readers fitted from zero with the books held still (how the API serves everyone), the typical reader's taste taken out by a share:
+   share taken out 0.0                shelved outranks unshelved  98.0% | likes found in top 10  4.4% | like outranks dislike  76.9% | top 10 that are bestsellers 30.0% | different books shown 2,315
+   share taken out 0.25               shelved outranks unshelved  97.6% | likes found in top 10  4.6% | like outranks dislike  76.2% | top 10 that are bestsellers 26.0% | different books shown 3,400
+   share taken out 0.5                shelved outranks unshelved  96.4% | likes found in top 10  4.9% | like outranks dislike  75.2% | top 10 that are bestsellers 20.2% | different books shown 4,838
+   share taken out 0.75               shelved outranks unshelved  93.2% | likes found in top 10  4.6% | like outranks dislike  72.2% | top 10 that are bestsellers 12.6% | different books shown 6,621
+
+Scoring only candidates (the nearest neighbours of each of the reader's books), share taken out 0.5:
+   every book scored                  shelved outranks unshelved  96.4% | likes found in top 10  4.9% | like outranks dislike  75.2% | top 10 that are bestsellers 20.2% | different books shown 4,838
+   10 neighbours per book             shelved outranks unshelved  81.2% | likes found in top 10  8.2% | like outranks dislike  68.9% | top 10 that are bestsellers 25.7% | different books shown 6,386
+   20 neighbours per book             shelved outranks unshelved  85.7% | likes found in top 10  7.1% | like outranks dislike  71.1% | top 10 that are bestsellers 26.1% | different books shown 6,068
+   30 neighbours per book             shelved outranks unshelved  88.0% | likes found in top 10  6.7% | like outranks dislike  72.0% | top 10 that are bestsellers 26.0% | different books shown 5,860
+   50 neighbours per book             shelved outranks unshelved  90.3% | likes found in top 10  6.0% | like outranks dislike  73.1% | top 10 that are bestsellers 24.3% | different books shown 5,560
+
+Readers known by only 8 of their books: of their top 10 picks, how many did they really shelve, and how many are bestsellers?
+   every book scored                  really shelved 36.7% | bestsellers 43.9%
+   10 neighbours per book             really shelved 45.6% | bestsellers 33.7%
+   20 neighbours per book             really shelved 44.8% | bestsellers 39.2%
+   30 neighbours per book             really shelved 44.4% | bestsellers 41.8%
+   50 neighbours per book             really shelved 42.9% | bestsellers 42.5%
+
+The first 200 of those readers, fitted two ways (candidates: 30 neighbours per book, share taken out 0.5):
+   this file, in batches              shelved outranks unshelved  88.3% | likes found in top 10  4.3% | like outranks dislike  69.6% | top 10 that are bestsellers 17.8% | different books shown 1,131
+   scoring.fit_reader, 8 fits         shelved outranks unshelved  88.3% | likes found in top 10  4.7% | like outranks dislike  68.5% | top 10 that are bestsellers 17.6% | different books shown 1,139
+   (scoring.fit_reader took 276 ms per reader in plain Python)

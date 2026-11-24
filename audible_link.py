@@ -7,7 +7,7 @@ signs users in with Amazon's OAuth 2.0 authorization-code flow (PKCE, scope
 
 1. `start_link` builds the Amazon sign-in URL for a fresh device serial and PKCE verifier
    and remembers both under a one-time `state`.
-2. The app shows that URL. The user signs in on Amazon's own page (Bookbinder never sees
+2. The app shows that URL. The user signs in on Amazon's own page (Bookbinding never sees
    the password). Amazon redirects to its own `/ap/maplanding` with the authorization code
    in the query string; the app hands that URL back.
 3. `complete_link` exchanges the code: Amazon registers "Audible for iPhone" on the account

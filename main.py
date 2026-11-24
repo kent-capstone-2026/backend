@@ -19,6 +19,8 @@ from book_page import router as book_page_router
 from trivia import router as trivia_router
 from library import router as library_router
 from open_library import cover_url, search_isbn
+from recommender import store as recommender_store
+from recommender.routes import router as recommender_router
 from scans.routes import router as scans_router
 from settings import settings
 
@@ -55,6 +57,7 @@ app.include_router(library_router)
 app.include_router(audible_router)
 app.include_router(book_page_router)
 app.include_router(trivia_router)
+app.include_router(recommender_router)
 
 
 class BookOut(BaseModel):
@@ -90,7 +93,17 @@ def read_root():
 def health(session: Session = Depends(get_session)):
     from scans.routes import readers_online
 
-    return {"status": "ok", "mail": mail.delivery_kind(), "scan_model": settings.scan_model, "photo_storage": storage.configured(), "readers_online": readers_online(session)}
+    # How many books the recommender's model knows; 0 means none has been loaded into this
+    # database (`python -m recommender.cli load`).
+    trained = recommender_store.loaded(session)
+    return {
+        "status": "ok",
+        "mail": mail.delivery_kind(),
+        "scan_model": settings.scan_model,
+        "photo_storage": storage.configured(),
+        "readers_online": readers_online(session),
+        "recommender_books": trained.books if trained else 0,
+    }
 
 
 @app.get("/items/{item_id}")
