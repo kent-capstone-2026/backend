@@ -505,3 +505,13 @@ class WorkAlias(SQLModel, table=True):
 
     open_library_key: str = Field(primary_key=True)
     row: int
+
+
+class BestsellerCache(SQLModel, table=True):
+    """What the New York Times Books API last answered, by request. The lists change weekly and
+    the API allows about 500 calls a day, so every answer is kept and reused (bestsellers.py)."""
+
+    # "overview", or "list:<list slug>"
+    key: str = Field(primary_key=True)
+    payload: dict = Field(sa_column=Column(JSON))
+    fetched_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
