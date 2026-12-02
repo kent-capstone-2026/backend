@@ -75,9 +75,6 @@ class Settings:
     # Amazon Associates tracking id (e.g. "bookbinding-20"), added to Amazon and Kindle buy links on
     # book pages. Empty sends plain links.
     amazon_associate_tag: str = os.environ.get("AMAZON_ASSOCIATE_TAG", "")
-    # New York Times Books API key (developer.nytimes.com) for the best seller lists on the home
-    # page. Server side only: never put it in the app's EXPO_PUBLIC_ settings. Empty hides them.
-    nyt_api_key: str = os.environ.get("NYT_API_KEY", "")
     # --- Shelf scanning -----------------------------------------------------------
     # The vision model is reached through OpenRouter (any OpenAI-compatible endpoint works:
     # change SCAN_API_BASE_URL). SCAN_MODEL is an OpenRouter model id, swappable at any time.

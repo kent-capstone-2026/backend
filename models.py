@@ -507,11 +507,11 @@ class WorkAlias(SQLModel, table=True):
     row: int
 
 
-class BestsellerCache(SQLModel, table=True):
-    """What the New York Times Books API last answered, by request. The lists change weekly and
-    the API allows about 500 calls a day, so every answer is kept and reused (bestsellers.py)."""
+class BookListCache(SQLModel, table=True):
+    """The last Open Library answer for each home screen book list (discover.py), so a busy
+    home screen asks Open Library once every few hours, not once per visit."""
 
-    # "overview", or "list:<list slug>"
+    # The list's slug, e.g. "trending" or "fantasy".
     key: str = Field(primary_key=True)
     payload: dict = Field(sa_column=Column(JSON))
     fetched_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
