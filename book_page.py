@@ -4,6 +4,7 @@
     PUT /books/works/{work_id}/rating    the signed-in user's stars for it (1-5), or null to take them back
 """
 
+import re
 from urllib.parse import quote, quote_plus
 
 import httpx
@@ -79,12 +80,37 @@ def buy_links(title: str, author: str | None) -> list[BuyLink]:
     ]
 
 
+def plain_text(text: str) -> str:
+    """Open Library descriptions are markdown; the app shows plain text. Drops emphasis and
+    heading marks, turns links into their words, and removes source footnotes and rules, so
+    "***A Game of Thrones*** is…" reads "A Game of Thrones is…". Catalog sections after a rule
+    ("Contains", "Also contained in") list other works, not the book, so they are cut off."""
+    text = text.replace("\r\n", "\n")
+    catalog = re.search(r"^\s*(?:[-*_]\s*){3,}$\s*(?:\*\*)?\s*(?:contains|also contained in|see also)\b", text, flags=re.M | re.I)
+    if catalog:
+        text = text[: catalog.start()]
+    text = re.sub(r"^\s*\[[^\]]+\]:\s*\S+.*$", "", text, flags=re.M)  # [1]: https://… footnotes
+    text = re.sub(r"\s*\(\s*\[source\]\[[^\]]*\]\s*\)", "", text, flags=re.I)  # ([source][1]), and the space before it
+    text = re.sub(r"\[((?:\\.|[^\]\\])+)\]\([^)]*\)", r"\1", text)  # [words](url), words may hold \[ \]
+    text = re.sub(r"\[((?:\\.|[^\]\\])+)\]\[[^\]]*\]", r"\1", text)  # [words][1]
+    text = re.sub(r"^\s*(?:[-*_]\s*){3,}$", "", text, flags=re.M)  # ---- rules
+    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.M)  # ### headings
+    text = re.sub(r"(\*{1,3})(\S(?:.*?\S)?)\1", r"\2", text)  # *italic*, **bold**, ***both***
+    text = re.sub(r"(?<!\w)(_{1,3})(\S(?:.*?\S)?)\1(?!\w)", r"\2", text)  # _italic_, __bold__
+    text = re.sub(r"^\s*[-*]\s+", "• ", text, flags=re.M)  # list items
+    text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!])", r"\1", text)  # markdown escapes: \[ → [
+    text = re.sub(r"[ \t]+$", "", text, flags=re.M)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
 def description_of(work: dict) -> str | None:
     # Open Library stores it either as a string or as {"type": "/type/text", "value": "..."}.
     value = work.get("description")
     if isinstance(value, dict):
         value = value.get("value")
-    return value.strip() if isinstance(value, str) and value.strip() else None
+    if not isinstance(value, str):
+        return None
+    return plain_text(value) or None
 
 
 @router.get("/{work_id}")
