@@ -172,48 +172,44 @@ def test_a_rating_counts_toward_the_readers_picks(client, session, user, open_li
     assert history.loved == {"/works/OL893414W"} and history.shelf == set()
 
 
-# --- Descriptions: Open Library writes markdown; the app shows plain text ---------------------
+# --- Descriptions: Open Library writes markdown, which the app renders ------------------------
 
 
-def test_markdown_emphasis_and_headings_are_removed():
+def test_formatting_is_kept_for_the_app_to_render():
     # The start of A Game of Thrones' real description.
-    raw = "***A Game of Thrones*** is the inaugural novel in ***A Song of Ice and Fire***, by **George R. R. Martin**.\r\n\r\n### Plot Summary\r\n\r\nSet in *Westeros*."
-    assert book_page.plain_text(raw) == "A Game of Thrones is the inaugural novel in A Song of Ice and Fire, by George R. R. Martin.\n\nPlot Summary\n\nSet in Westeros."
+    raw = "***A Game of Thrones*** is the inaugural novel by **George R. R. Martin**.\r\n\r\n### Plot Summary\r\n\r\n- Set in *Westeros*\r\n- See [the map](https://example.org)"
+    assert book_page.tidy_markdown(raw) == "***A Game of Thrones*** is the inaugural novel by **George R. R. Martin**.\n\n### Plot Summary\n\n- Set in *Westeros*\n- See [the map](https://example.org)"
 
 
-def test_links_keep_their_words_and_footnotes_go():
-    raw = "A [classic](https://example.org/x) of the genre ([source][1]).\n\n----------\n\n[1]: https://en.wikipedia.org/wiki/Dune"
-    assert book_page.plain_text(raw) == "A classic of the genre."
+def test_source_footnotes_and_their_reference_links_go():
+    raw = "A classic of [the genre][2] ([source][1]).\n\n[1]: https://en.wikipedia.org/wiki/Dune\n[2]: https://example.org"
+    assert book_page.tidy_markdown(raw) == "A classic of the genre."
 
 
-def test_lists_become_bullets_and_underscores_inside_words_stay():
-    raw = "Includes:\n- *The Hobbit*\n- The Two Towers\n\nSee snake_case and __bold__ text."
-    assert book_page.plain_text(raw) == "Includes:\n• The Hobbit\n• The Two Towers\n\nSee snake_case and bold text."
-
-
-def test_ordinary_text_is_left_alone():
-    # Harry Potter's real description: capitals, quotes, and a semicolon, no markdown.
-    raw = "Harry saw a purple wax seal bearing a coat of arms; a lion, an eagle, a badger and a snake surrounding a large letter 'H'.\r\n\r\nHARRY POTTER has never even heard of Hogwarts. 5 * 3 is not emphasis."
-    assert book_page.plain_text(raw) == "Harry saw a purple wax seal bearing a coat of arms; a lion, an eagle, a badger and a snake surrounding a large letter 'H'.\n\nHARRY POTTER has never even heard of Hogwarts. 5 * 3 is not emphasis."
-
-
-def test_the_book_page_serves_the_plain_description(client, open_library, works):
-    import_dune(client, open_library)
-    works.work = {"description": "**Dune** is set on *Arrakis*. ([source][1])\n\n[1]: https://example.org"}
-    assert client.get("/books/works/OL893414W").json()["description"] == "Dune is set on Arrakis."
-
-
-def test_a_description_that_is_only_markup_counts_as_none(client, open_library, works):
-    import_dune(client, open_library)
-    works.work = {"description": "----------\n\n[1]: https://example.org"}
-    assert client.get("/books/works/OL893414W").json()["description"] is None
+def test_inline_source_links_and_see_also_lists_go():
+    # The shape of Harry Potter and the Deathly Hallows' real description.
+    raw = "One final battle.\r\n\r\n([source](https://www.jkrowling.com/book/))\r\n\r\n---\r\n\r\nSee also:\r\n\r\n- [Deathly Hallows: 2/2](https://openlibrary.org/works/OL1W)"
+    assert book_page.tidy_markdown(raw) == "One final battle."
 
 
 def test_catalog_lists_after_a_rule_are_cut_off():
     # The shape of The Lord of the Rings' real description.
     raw = "One Ring to rule them all.\r\n\r\n---\r\n\r\n**Contains**\r\n\r\n- [The Two Towers](https://openlibrary.org/works/OL27479W)\r\n- [The Lord of the Rings \\[2/2\\]](https://openlibrary.org/works/OL1W)"
-    assert book_page.plain_text(raw) == "One Ring to rule them all."
+    assert book_page.tidy_markdown(raw) == "One Ring to rule them all."
 
 
-def test_escaped_brackets_in_link_words_are_kept_as_brackets():
-    assert book_page.plain_text("Read [Volume \\[2/2\\]](https://x.org) next.") == "Read Volume [2/2] next."
+def test_a_rule_in_the_middle_stays_but_not_one_left_at_the_end():
+    assert book_page.tidy_markdown("Part one.\n\n---\n\nPart two.") == "Part one.\n\n---\n\nPart two."
+    assert book_page.tidy_markdown("Text.\n\n----------\n\n[1]: https://x.org") == "Text."
+
+
+def test_the_book_page_serves_the_tidied_description(client, open_library, works):
+    import_dune(client, open_library)
+    works.work = {"description": "**Dune** is set on *Arrakis*. ([source][1])\r\n\r\n[1]: https://example.org"}
+    assert client.get("/books/works/OL893414W").json()["description"] == "**Dune** is set on *Arrakis*."
+
+
+def test_a_description_that_is_only_footnotes_counts_as_none(client, open_library, works):
+    import_dune(client, open_library)
+    works.work = {"description": "----------\n\n[1]: https://example.org"}
+    assert client.get("/books/works/OL893414W").json()["description"] is None
