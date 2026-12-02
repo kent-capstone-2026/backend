@@ -5,7 +5,7 @@ import pytest
 from sqlmodel import select
 
 import discover
-from models import Book, BookListCache, utcnow
+from models import Author, Book, BookListCache, utcnow
 
 TODAY = utcnow().date()
 
@@ -115,7 +115,7 @@ def test_books_come_cleaned_up(client):
 
 
 def test_a_long_summary_is_cut_at_a_word():
-    summary = discover.clean_summary("word " * 200)
+    summary = discover.clean_summary("word " * 1000)
     assert len(summary) <= discover.SUMMARY_LENGTH + 1 and summary.endswith("word…")
 
 
@@ -228,15 +228,96 @@ def test_a_match_is_kept(client, lookup):
 
 
 # Open Library lists study guides and namesakes under a best seller's title.
-def test_a_book_with_the_right_title_and_the_wrong_author_is_no_match(client, lookup, session):
+def test_a_book_with_the_right_title_and_the_wrong_author_is_no_match(client, lookup):
     client.get("/discover")
     lookup.docs = [BLEED_GUIDE, OTHER_BLEED]
+    assert client.get("/discover/books/1/work").json() == {"open_library_key": "/works/AB1"}
 
-    assert client.get("/discover/books/1/work").status_code == 404
-    assert session.exec(select(Book)).all() == []
-    # A miss is not kept: the book may reach Open Library next week.
+
+# A book out this week is often not on Open Library yet. It still has to open.
+def test_a_book_open_library_lacks_gets_a_page_from_what_apple_says(client, lookup, session):
+    client.get("/discover")
+
+    assert client.get("/discover/books/1/work").json() == {"open_library_key": "/works/AB1"}
+
+    page = client.get("/books/works/AB1").json()
+    assert page["book_name"] == "Bleed"
+    assert page["authors"] == ["Robin Cook"]
+    assert page["cover_url"] == "https://is1-ssl.mzstatic.com/image/thumb/1.jpg/400x600bb.jpg"
+    assert page["description"] == "A doctor finds trouble . Again."
+    assert page["first_publish_year"] == TODAY.year or page["first_publish_year"] == TODAY.year - 1
+    assert page["buy_links"]
+
+
+def test_it_can_be_shelved_and_keeps_its_cover_there(client):
+    client.get("/discover")
+    client.get("/discover/books/1/work")
+
+    added = client.post("/library", json={"open_library_key": "/works/AB1", "reading_progress": "not_started"})
+    assert added.status_code == 201
+    assert added.json()["cover_url"] == "https://is1-ssl.mzstatic.com/image/thumb/1.jpg/400x600bb.jpg"
+    assert client.put("/books/works/AB1/rating", json={"rating": 4}).status_code == 204
+
+
+def test_two_authors_are_two_people_and_known_ones_are_reused(client, session):
+    known = Author(first_name="James", last_name="Patterson", open_library_key="OL22258A")
+    session.add(known)
+    session.commit()
+    client.get("/discover")
+    client.get("/discover/books/6/work")
+
+    assert client.get("/books/works/AB6").json()["authors"] == ["James Patterson", "Nancy Allen"]
+    assert len(session.exec(select(Author).where(Author.last_name == "Patterson")).all()) == 1
+
+
+def test_it_is_not_looked_for_again_the_same_day(client, lookup):
+    client.get("/discover")
+    for _ in range(3):
+        client.get("/discover/books/1/work")
+    assert len(lookup.calls) == 1
+
+
+def test_once_open_library_lists_it_our_copy_becomes_that_work(client, lookup, session):
+    client.get("/discover")
+    client.get("/discover/books/1/work")
+    client.post("/library", json={"open_library_key": "/works/AB1"})
+    age(session, "work:1", days=2)
     lookup.docs = [BLEED_DOC]
-    assert client.get("/discover/books/1/work").status_code == 200
+
+    assert client.get("/discover/books/1/work").json() == {"open_library_key": "/works/OL1W"}
+
+    # One book, still on the shelf, now with Open Library's cover.
+    assert [b.open_library_key for b in session.exec(select(Book)).all()] == ["/works/OL1W"]
+    shelf = client.get("/library").json()
+    assert [(b["open_library_key"], b["cover_url"]) for b in shelf] == [("/works/OL1W", "https://covers.openlibrary.org/b/id/42-M.jpg")]
+    # And it is settled: no more lookups.
+    age(session, "work:1", days=2)
+    client.get("/discover/books/1/work")
+    assert len(lookup.calls) == 2
+
+
+def test_a_work_someone_already_imported_is_used_as_it_is(client, lookup, session):
+    client.get("/discover")
+    client.get("/discover/books/1/work")
+    session.add(Book(book_name="Bleed", open_library_key="/works/OL1W"))
+    session.commit()
+    age(session, "work:1", days=2)
+    lookup.docs = [BLEED_DOC]
+
+    assert client.get("/discover/books/1/work").json() == {"open_library_key": "/works/OL1W"}
+    assert {b.open_library_key for b in session.exec(select(Book)).all()} == {"/works/OL1W", "/works/AB1"}
+
+
+def test_a_book_that_left_the_charts_keeps_its_page(client, apple, session):
+    client.get("/discover")
+    client.get("/discover/books/1/work")
+    apple.charts = {None: [HOLLOW]}
+    for slug, _, _ in discover.LISTS:
+        age(session, slug, hours=4)
+    client.get("/discover")
+    age(session, "work:1", days=2)
+
+    assert client.get("/discover/books/1/work").json() == {"open_library_key": "/works/AB1"}
 
 
 def test_either_of_two_authors_will_do(client, lookup):
@@ -257,7 +338,12 @@ def test_only_books_on_a_chart_can_be_opened(client, lookup):
     assert lookup.calls == []
 
 
-def test_open_library_being_down_is_reported(client, lookup):
+def test_open_library_being_down_still_opens_the_book_and_asks_again_soon(client, lookup, session):
     client.get("/discover")
     lookup.error = httpx.ConnectError("down")
-    assert client.get("/discover/books/1/work").status_code == 502
+    assert client.get("/discover/books/1/work").json() == {"open_library_key": "/works/AB1"}
+
+    lookup.error, lookup.docs = None, [BLEED_DOC]
+    assert client.get("/discover/books/1/work").json() == {"open_library_key": "/works/AB1"}
+    age(session, "work:1", hours=24)
+    assert client.get("/discover/books/1/work").json() == {"open_library_key": "/works/OL1W"}

@@ -7,8 +7,12 @@
 A chart is what people are buying today, so it is both new and popular; books out for more
 than RECENT_DAYS are left off, or the lists fill with The Hunger Games and Dune whenever they
 go on sale. Charts are kept in BookListCache and refetched every few hours; when Apple is
-down the last chart is served. Apple's books have no Open Library key, so a book is matched
-to its work only when someone opens it, and the match is kept.
+down the last chart is served.
+
+Apple's books have no Open Library key, so a book is matched to its work when someone opens
+it. A book Open Library doesn't list yet (common in its release week) still gets a book page:
+it is imported from what Apple told us, under a key of our own, and handed over to its Open
+Library work once that exists.
 """
 
 import logging
@@ -21,15 +25,15 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from rapidfuzz import fuzz
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 import apple_books
 import open_library
 from auth.deps import CurrentUser
 from auth.tokens import as_utc
-from books import insert_book
+from books import _new_author, insert_book
 from database import get_session
-from models import BookListCache, utcnow
+from models import Author, Book, BookAuthor, BookListCache, utcnow
 from scans.matching import norm, title_similarity
 
 log = logging.getLogger(__name__)
@@ -66,10 +70,14 @@ NEW_SIZE = 6
 SHELF_SIZE = 8
 # A genre with fewer current books than this has no shelf.
 SHELF_MIN = 4
-SUMMARY_LENGTH = 420
+# Long enough to be the description on a book page; the home screen shows its first lines.
+SUMMARY_LENGTH = 1500
 
 # Numbered volumes and light novels crowd the fantasy chart with forty-word titles.
 SERIAL = re.compile(r"light novel|\bvol(?:ume)?\.? ?\d", re.IGNORECASE)
+
+# A book Open Library didn't have is looked for again this often, and sooner after an outage.
+RECHECK_AFTER = timedelta(days=1)
 
 # How sure a match to an Open Library work has to be (0-100; see scans/matching.py).
 TITLE_MATCH = 85
@@ -116,7 +124,7 @@ class ListOut(Shelf):
 
 
 class WorkOut(BaseModel):
-    # "/works/OL…W"
+    # "/works/OL…W", or "/works/AB…" for a book Open Library doesn't list yet.
     open_library_key: str
 
 
@@ -250,32 +258,81 @@ def discover(user: CurrentUser, session: Session = Depends(get_session)) -> Disc
 
 @router.get("/books/{book_id}/work")
 def chart_book_work(book_id: str, user: CurrentUser, session: Session = Depends(get_session)) -> WorkOut:
-    """Find a chart book on Open Library and import it, so its book page can open. Only books
-    on a chart we hold can be asked for. A match is kept; a miss is looked up again next time,
-    since a book out this week may reach Open Library next week."""
+    """The book page key for a chart book, importing the book on the way, so every book on a
+    chart can be opened and shelved. Only books on a chart we hold can be asked for."""
     key = f"work:{book_id}"
     known = session.get(BookListCache, key)
-    if known:
+    # Rows written before books could be imported without a match are all matches.
+    if known and (known.payload.get("matched", True) or utcnow() - as_utc(known.fetched_at) < RECHECK_AFTER):
         return WorkOut(open_library_key=known.payload["open_library_key"])
 
     rows = session.exec(select(BookListCache).where(BookListCache.key.in_(list(BY_SLUG)))).all()
-    book = next((b for row in rows for b in row.payload.get("books", []) if b["id"] == book_id), None)
-    if book is None:
+    chart_book = next((b for row in rows for b in row.payload.get("books", []) if b["id"] == book_id), None)
+    if chart_book is None:
+        if known:
+            return WorkOut(open_library_key=known.payload["open_library_key"])
         raise HTTPException(404, "That book isn't on the charts")
-    try:
-        doc = match(book["title"], book["author"])
-    except httpx.HTTPError:
-        raise HTTPException(502, "Open Library isn't answering right now")
-    if doc is None:
-        raise HTTPException(404, "This book isn't in our catalogue yet")
 
-    work = insert_book(session, doc).open_library_key
-    session.merge(BookListCache(key=key, payload={"open_library_key": work}, fetched_at=utcnow()))
+    checked_at = utcnow()
+    try:
+        doc = match(chart_book["title"], chart_book["author"])
+    except httpx.HTTPError:
+        # Open Library is down: the book still opens, and is looked for again soon.
+        doc, checked_at = None, utcnow() - RECHECK_AFTER + RETRY_AFTER
+
+    ours = session.exec(select(Book).where(Book.open_library_key == own_key(book_id))).first()
+    if doc is None:
+        book = ours or import_chart_book(session, chart_book)
+    elif ours is None or session.exec(select(Book).where(Book.open_library_key == doc["key"])).first():
+        book = insert_book(session, doc)
+    else:
+        # Open Library has caught up: our copy becomes its work, keeping the shelves it is on.
+        ours.open_library_key, ours.cover_id = doc["key"], doc.get("cover_i")
+        ours.first_publish_year = doc.get("first_publish_year") or ours.first_publish_year
+        book = ours
+    work = book.open_library_key
+    session.merge(BookListCache(key=key, payload={"open_library_key": work, "matched": doc is not None}, fetched_at=checked_at))
     try:
         session.commit()
     except IntegrityError:
+        # A simultaneous request imported the same book first.
         session.rollback()
+        stored = session.get(BookListCache, key)
+        if stored is None:
+            raise HTTPException(503, "Try that again in a moment")
+        work = stored.payload["open_library_key"]
     return WorkOut(open_library_key=work)
+
+
+def own_key(book_id: str) -> str:
+    """The key of a chart book imported without an Open Library work: AB for Apple Books."""
+    return f"/works/AB{book_id}"
+
+
+def import_chart_book(session: Session, chart_book: dict) -> Book:
+    """A Book made from what Apple's chart says, for one Open Library doesn't list. Its authors
+    are the ones we already have by that name, else new ones with no Open Library key."""
+    released = chart_book.get("release_date") or ""
+    book = Book(
+        book_name=chart_book["title"],
+        first_publish_year=int(released[:4]) if released[:4].isdigit() else None,
+        open_library_key=own_key(chart_book["id"]),
+        cover_url=chart_book.get("cover_url"),
+        description=chart_book.get("summary"),
+    )
+    session.add(book)
+    session.flush()
+    for name in dict.fromkeys(author_names(chart_book.get("author") or "")):
+        wanted = _new_author("", name)
+        author = session.exec(
+            select(Author).where(Author.first_name == wanted.first_name, col(Author.last_name) == wanted.last_name).order_by(col(Author.id))
+        ).first()
+        if author is None:
+            author = Author(first_name=wanted.first_name, last_name=wanted.last_name)
+            session.add(author)
+            session.flush()
+        session.add(BookAuthor(book_id=book.id, author_id=author.id))
+    return book
 
 
 @router.get("/{slug}")
