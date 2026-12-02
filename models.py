@@ -508,10 +508,11 @@ class WorkAlias(SQLModel, table=True):
 
 
 class BookListCache(SQLModel, table=True):
-    """The last Open Library answer for each home screen book list (discover.py), so a busy
-    home screen asks Open Library once every few hours, not once per visit."""
+    """What discover.py keeps: the last best seller chart fetched for each list, so the home
+    screen asks Apple once every few hours and not once per visit, and the Open Library work
+    found for each chart book that someone has opened."""
 
-    # The list's slug, e.g. "trending" or "fantasy".
+    # A chart's slug ("top", "fantasy"), or "work:<Apple's book id>".
     key: str = Field(primary_key=True)
     payload: dict = Field(sa_column=Column(JSON))
     fetched_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
