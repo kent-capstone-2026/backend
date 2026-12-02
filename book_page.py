@@ -14,11 +14,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from auth.deps import CurrentUser
-from books import cached_search
+from books import book_cover, cached_search
 from database import get_session
 from library import LibraryItemOut, authors_by_book, to_items
 from models import Book, BookshelfEntry, Review
-from open_library import cover_url, work_details
+from open_library import work_details
 from settings import settings
 
 router = APIRouter(prefix="/books/works", tags=["books"])
@@ -43,7 +43,7 @@ class BookPageOut(BaseModel):
     authors: list[str]
     first_publish_year: int | None
     cover_url: str | None
-    # From Open Library's work record; null when it has none or is unreachable.
+    # From Open Library's work record, else the blurb the book came with; null when neither.
     description: str | None
     subjects: list[str]
     # The user's shelf entry for this book, if it is in their library.
@@ -119,18 +119,21 @@ def book_page(work_id: str, user: CurrentUser, session: Session = Depends(get_se
     review = own_review(session, book, user.id)
 
     # The page still works without a description, so an Open Library outage only hides it.
-    try:
-        work = cached_search(session, f"work:{key}", lambda: [work_details(key)])[0]
-    except httpx.HTTPError:
-        work = {}
+    # A book Open Library doesn't list (a best seller with a key of our own) has no record to ask for.
+    work = {}
+    if key.startswith("/works/OL"):
+        try:
+            work = cached_search(session, f"work:{key}", lambda: [work_details(key)])[0]
+        except httpx.HTTPError:
+            pass
 
     return BookPageOut(
         open_library_key=key,
         book_name=book.book_name,
         authors=authors,
         first_publish_year=book.first_publish_year,
-        cover_url=cover_url(book.cover_id, "L") if book.cover_id else None,
-        description=description_of(work),
+        cover_url=book_cover(book, "L"),
+        description=description_of(work) or book.description,
         subjects=[s for s in work.get("subjects", []) if isinstance(s, str)][:SUBJECT_LIMIT],
         library_entry=to_items(session, [entry])[0] if entry else None,
         my_rating=review.rating if review else None,
