@@ -80,21 +80,27 @@ def buy_links(title: str, author: str | None) -> list[BuyLink]:
     ]
 
 
+# A reference link's target, on a line of its own: "[1]: https://…".
+DEFINITION = r"[ \t]*\[[^\]]+\]:[ \t]*\S[^\n]*"
+
+
 def tidy_markdown(text: str) -> str:
-    """Open Library descriptions are markdown, which the app renders. This keeps the formatting
-    (bold, headings, lists, links) and drops what is noise on a book page: source footnotes,
-    reference links whose targets those footnotes held, and catalog sections after a rule
-    ("Contains", "Also contained in"), which list other works rather than describe the book."""
+    """Open Library descriptions are markdown, which the app parses and renders. This keeps
+    all of it and drops only what is noise on a book page: source footnotes, and catalog
+    sections after a rule ("Contains", "Also contained in"), which list other works rather than
+    describe the book. Reference links ("[words][2]") are left for the app to resolve."""
     text = text.replace("\r\n", "\n")
     catalog = re.search(r"^\s*(?:[-*_]\s*){3,}$\s*(?:\*\*)?\s*(?:contains|also contained in|see also)\b", text, flags=re.M | re.I)
     if catalog:
-        text = text[: catalog.start()]
+        # The targets of links above the cut are written below it.
+        text = text[: catalog.start()] + "\n\n" + "\n".join(re.findall(rf"^{DEFINITION}$", text[catalog.start() :], flags=re.M))
     text = re.sub(r"\s*\(\s*\[source\](?:\[[^\]]*\]|\([^)]*\))\s*\)", "", text, flags=re.I)  # ([source][1]) or ([source](url)), and the space before it
-    text = re.sub(r"^\s*\[[^\]]+\]:\s*\S+.*$", "", text, flags=re.M)  # [1]: https://… definitions
-    text = re.sub(r"\[((?:\\.|[^\]\\])+)\]\[[^\]]*\]", r"\1", text)  # [words][1]: its target is gone
-    text = re.sub(r"(?:(?:^|\n)[ \t]*(?:[-*_][ \t]*){3,})+\s*$", "", text.rstrip())  # a rule left at the very end
+    # A rule with nothing under it but link targets would be drawn as the last thing on the page.
+    text = re.sub(rf"(?:(?:^|\n)[ \t]*(?:[-*_][ \t]*){{3,}}(?=\n|$))+(?=(?:\s*\n{DEFINITION})*\s*$)", "", text)
     text = re.sub(r"[ \t]+$", "", text, flags=re.M)
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    # Link targets alone show nothing.
+    return text if re.sub(rf"^{DEFINITION}$", "", text, flags=re.M).strip() else ""
 
 
 def description_of(work: dict) -> str | None:
