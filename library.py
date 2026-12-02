@@ -17,10 +17,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, delete, select, update
 
 from auth.deps import CurrentUser
-from books import save_book
+from books import book_cover, save_book
 from database import get_session
 from models import Author, Book, BookAuthor, BookshelfEntry, CustomBook, Favourite, ReadingProgress, Scan, ScanItem
-from open_library import cover_url
 from reading_progress import set_percent, set_stage
 
 router = APIRouter(prefix="/library", tags=["library"])
@@ -237,7 +236,7 @@ def to_items(session: Session, entries: list[BookshelfEntry]) -> list[LibraryIte
                 book_name=book.book_name,
                 authors=authors_of.get(book.id, []),
                 first_publish_year=book.first_publish_year,
-                cover_url=cover_url(book.cover_id) if book.cover_id else None,
+                cover_url=book_cover(book),
                 open_library_key=book.open_library_key,
                 custom=False,
                 digital=entry.id in digital_ids,

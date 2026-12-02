@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, delete, select
 
 from models import Author, Book, BookAuthor, SearchCache, utcnow
-from open_library import search_books
+from open_library import cover_url, search_books
 
 CACHE_LIFETIME = timedelta(days=7)
 
@@ -76,6 +76,11 @@ def save_book(session: Session, query: str, open_library_key: str) -> Book | Non
         # finds their rows instead of inserting ours.
         session.rollback()
         return insert_book(session, doc)
+
+
+def book_cover(book: Book, size: str = "M") -> str | None:
+    """A book's cover: Open Library's when it has one, else the one that came with the book."""
+    return cover_url(book.cover_id, size) if book.cover_id else book.cover_url
 
 
 def insert_book(session: Session, doc: dict) -> Book:

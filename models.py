@@ -142,8 +142,12 @@ class Book(SQLModel, table=True):
     first_publish_year: int | None = None
     # Open Library's cover image id; the image URL is built from it.
     cover_id: int | None = None
-    # Lets us skip books we've already imported.
+    # Lets us skip books we've already imported. A best seller Open Library doesn't list yet
+    # has a key of our own, "/works/AB<Apple's book id>", until it does (discover.py).
     open_library_key: str | None = Field(default=None, unique=True)
+    # A cover and a blurb from somewhere other than Open Library, for a book it has neither for.
+    cover_url: str | None = None
+    description: str | None = None
 
 
 class BookAuthor(SQLModel, table=True):
@@ -508,10 +512,11 @@ class WorkAlias(SQLModel, table=True):
 
 
 class BookListCache(SQLModel, table=True):
-    """The last Open Library answer for each home screen book list (discover.py), so a busy
-    home screen asks Open Library once every few hours, not once per visit."""
+    """What discover.py keeps: the last best seller chart fetched for each list, so the home
+    screen asks Apple once every few hours and not once per visit, and the Open Library work
+    found for each chart book that someone has opened."""
 
-    # The list's slug, e.g. "trending" or "fantasy".
+    # A chart's slug ("top", "fantasy"), or "work:<Apple's book id>".
     key: str = Field(primary_key=True)
     payload: dict = Field(sa_column=Column(JSON))
     fetched_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
