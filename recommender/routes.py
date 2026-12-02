@@ -23,7 +23,7 @@ from auth.deps import CurrentUser
 from database import get_session
 from library import authors_by_book
 from models import Book, DismissedPick
-from open_library import cover_url
+from books import book_cover
 from recommender import scoring, signals, store
 from settings import settings
 
@@ -138,7 +138,7 @@ def list_picks(user: CurrentUser, limit: int = Query(12, ge=1, le=50), session: 
                 book_name=book.book_name,
                 authors=authors_of.get(book.id, []),
                 first_publish_year=book.first_publish_year,
-                cover_url=cover_url(book.cover_id) if book.cover_id else None,
+                cover_url=book_cover(book),
                 match=round(100 * enjoyment[row]) if personal else None,
                 reason=ReasonOut(open_library_key=because.open_library_key, book_name=because.book_name, kind=kind_of(history, because.open_library_key)) if because else None,
             )

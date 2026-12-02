@@ -54,7 +54,7 @@ from models import (
     UserProfile,
     utcnow,
 )
-from open_library import cover_url
+from books import book_cover
 from settings import settings
 
 log = logging.getLogger(__name__)
@@ -287,7 +287,7 @@ def posts_out(session: Session, me: uuid.UUID, posts: list[Post]) -> list[PostOu
                     open_library_key=book.open_library_key,
                     book_name=book.book_name,
                     authors=book_authors.get(book.id, []),
-                    cover_url=cover_url(book.cover_id) if book.cover_id else None,
+                    cover_url=book_cover(book),
                     first_publish_year=book.first_publish_year,
                 )
                 if book

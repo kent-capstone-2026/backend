@@ -142,8 +142,12 @@ class Book(SQLModel, table=True):
     first_publish_year: int | None = None
     # Open Library's cover image id; the image URL is built from it.
     cover_id: int | None = None
-    # Lets us skip books we've already imported.
+    # Lets us skip books we've already imported. A best seller Open Library doesn't list yet
+    # has a key of our own, "/works/AB<Apple's book id>", until it does (discover.py).
     open_library_key: str | None = Field(default=None, unique=True)
+    # A cover and a blurb from somewhere other than Open Library, for a book it has neither for.
+    cover_url: str | None = None
+    description: str | None = None
 
 
 class BookAuthor(SQLModel, table=True):
