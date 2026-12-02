@@ -505,3 +505,13 @@ class WorkAlias(SQLModel, table=True):
 
     open_library_key: str = Field(primary_key=True)
     row: int
+
+
+class BookListCache(SQLModel, table=True):
+    """The last Open Library answer for each home screen book list (discover.py), so a busy
+    home screen asks Open Library once every few hours, not once per visit."""
+
+    # The list's slug, e.g. "trending" or "fantasy".
+    key: str = Field(primary_key=True)
+    payload: dict = Field(sa_column=Column(JSON))
+    fetched_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())

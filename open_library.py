@@ -49,5 +49,24 @@ def work_details(open_library_key: str) -> dict:
     return response.json()
 
 
+def trending(period: str = "weekly", limit: int = 30) -> list[dict]:
+    """What readers are picking up on Open Library this period; the same doc shape as a search."""
+    response = httpx.get(
+        f"https://openlibrary.org/trending/{period}.json",
+        params={"limit": limit},
+        headers={"User-Agent": USER_AGENT},
+        timeout=15,
+    )
+    response.raise_for_status()
+    return response.json()["works"]
+
+
+def most_read(subject: str, limit: int = 30) -> list[dict]:
+    """The books in a subject that most readers have on their Open Library shelves, among works
+    with an English edition (it drops most foreign-language entries, though a translated work
+    keeps its original title)."""
+    return _search({"q": f'subject:"{subject}" language:eng', "sort": "readinglog", "limit": limit})
+
+
 def cover_url(cover_id: int, size: str = "M") -> str:
     return f"https://covers.openlibrary.org/b/id/{cover_id}-{size}.jpg"
