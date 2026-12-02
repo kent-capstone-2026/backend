@@ -4,6 +4,7 @@
     PUT /books/works/{work_id}/rating    the signed-in user's stars for it (1-5), or null to take them back
 """
 
+import re
 from urllib.parse import quote, quote_plus
 
 import httpx
@@ -79,12 +80,37 @@ def buy_links(title: str, author: str | None) -> list[BuyLink]:
     ]
 
 
+# A reference link's target, on a line of its own: "[1]: https://…".
+DEFINITION = r"[ \t]*\[[^\]]+\]:[ \t]*\S[^\n]*"
+
+
+def tidy_markdown(text: str) -> str:
+    """Open Library descriptions are markdown, which the app parses and renders. This keeps
+    all of it and drops only what is noise on a book page: source footnotes, and catalog
+    sections after a rule ("Contains", "Also contained in"), which list other works rather than
+    describe the book. Reference links ("[words][2]") are left for the app to resolve."""
+    text = text.replace("\r\n", "\n")
+    catalog = re.search(r"^\s*(?:[-*_]\s*){3,}$\s*(?:\*\*)?\s*(?:contains|also contained in|see also)\b", text, flags=re.M | re.I)
+    if catalog:
+        # The targets of links above the cut are written below it.
+        text = text[: catalog.start()] + "\n\n" + "\n".join(re.findall(rf"^{DEFINITION}$", text[catalog.start() :], flags=re.M))
+    text = re.sub(r"\s*\(\s*\[source\](?:\[[^\]]*\]|\([^)]*\))\s*\)", "", text, flags=re.I)  # ([source][1]) or ([source](url)), and the space before it
+    # A rule with nothing under it but link targets would be drawn as the last thing on the page.
+    text = re.sub(rf"(?:(?:^|\n)[ \t]*(?:[-*_][ \t]*){{3,}}(?=\n|$))+(?=(?:\s*\n{DEFINITION})*\s*$)", "", text)
+    text = re.sub(r"[ \t]+$", "", text, flags=re.M)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    # Link targets alone show nothing.
+    return text if re.sub(rf"^{DEFINITION}$", "", text, flags=re.M).strip() else ""
+
+
 def description_of(work: dict) -> str | None:
     # Open Library stores it either as a string or as {"type": "/type/text", "value": "..."}.
     value = work.get("description")
     if isinstance(value, dict):
         value = value.get("value")
-    return value.strip() if isinstance(value, str) and value.strip() else None
+    if not isinstance(value, str):
+        return None
+    return tidy_markdown(value) or None
 
 
 @router.get("/{work_id}")

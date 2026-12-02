@@ -170,3 +170,52 @@ def test_a_rating_counts_toward_the_readers_picks(client, session, user, open_li
     history = signals.history(session, user.id)
     assert [(e.key, e.truth) for e in history.events if e.outcome == ENJOYS] == [("/works/OL893414W", 1.0)]
     assert history.loved == {"/works/OL893414W"} and history.shelf == set()
+
+
+# --- Descriptions: Open Library writes markdown, which the app renders ------------------------
+
+
+def test_formatting_is_kept_for_the_app_to_render():
+    # The start of A Game of Thrones' real description.
+    raw = "***A Game of Thrones*** is the inaugural novel by **George R. R. Martin**.\r\n\r\n### Plot Summary\r\n\r\n- Set in *Westeros*\r\n- See [the map](https://example.org)"
+    assert book_page.tidy_markdown(raw) == "***A Game of Thrones*** is the inaugural novel by **George R. R. Martin**.\n\n### Plot Summary\n\n- Set in *Westeros*\n- See [the map](https://example.org)"
+
+
+def test_source_footnotes_go_and_reference_links_stay_for_the_app():
+    raw = "A classic of [the genre][2] ([source][1]).\n\n[1]: https://en.wikipedia.org/wiki/Dune\n[2]: https://example.org"
+    assert book_page.tidy_markdown(raw) == "A classic of [the genre][2].\n\n[1]: https://en.wikipedia.org/wiki/Dune\n[2]: https://example.org"
+
+
+def test_a_cut_keeps_the_link_targets_written_below_it():
+    raw = "One [Ring][1] to rule them all.\n\n---\n\n**Contains**\n\n- [The Two Towers](https://openlibrary.org/works/OL27479W)\n\n[1]: https://example.org/ring"
+    assert book_page.tidy_markdown(raw) == "One [Ring][1] to rule them all.\n\n[1]: https://example.org/ring"
+
+
+def test_inline_source_links_and_see_also_lists_go():
+    # The shape of Harry Potter and the Deathly Hallows' real description.
+    raw = "One final battle.\r\n\r\n([source](https://www.jkrowling.com/book/))\r\n\r\n---\r\n\r\nSee also:\r\n\r\n- [Deathly Hallows: 2/2](https://openlibrary.org/works/OL1W)"
+    assert book_page.tidy_markdown(raw) == "One final battle."
+
+
+def test_catalog_lists_after_a_rule_are_cut_off():
+    # The shape of The Lord of the Rings' real description.
+    raw = "One Ring to rule them all.\r\n\r\n---\r\n\r\n**Contains**\r\n\r\n- [The Two Towers](https://openlibrary.org/works/OL27479W)\r\n- [The Lord of the Rings \\[2/2\\]](https://openlibrary.org/works/OL1W)"
+    assert book_page.tidy_markdown(raw) == "One Ring to rule them all."
+
+
+def test_a_rule_in_the_middle_stays_but_not_one_left_at_the_end():
+    assert book_page.tidy_markdown("Part one.\n\n---\n\nPart two.") == "Part one.\n\n---\n\nPart two."
+    assert book_page.tidy_markdown("Text.\n\n----------\n\n[1]: https://x.org") == "Text.\n\n[1]: https://x.org"
+    assert book_page.tidy_markdown("Text.\n\n----------") == "Text."
+
+
+def test_the_book_page_serves_the_tidied_description(client, open_library, works):
+    import_dune(client, open_library)
+    works.work = {"description": "**Dune** is set on *Arrakis*. ([source][1])\r\n\r\n----------\r\n"}
+    assert client.get("/books/works/OL893414W").json()["description"] == "**Dune** is set on *Arrakis*."
+
+
+def test_a_description_that_is_only_footnotes_counts_as_none(client, open_library, works):
+    import_dune(client, open_library)
+    works.work = {"description": "----------\n\n[1]: https://example.org"}
+    assert client.get("/books/works/OL893414W").json()["description"] is None
