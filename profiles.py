@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 
 from auth.deps import CurrentUser
 from database import get_session
-from models import ProfilePhoto, User, UserProfile
+from models import ProfilePhoto, User, UserProfile, utcnow
 
 router = APIRouter(prefix="/profile", tags=["profile"])
 MAX_PHOTO_BYTES = 256 * 1024
@@ -84,6 +84,25 @@ def save_profile(body: ProfileSettings, user: CurrentUser, session: Session = De
         session.rollback()
         raise HTTPException(409, "That username is already taken")
     return profile_out(session, user)
+
+
+class GoalIn(BaseModel):
+    # Books to finish this calendar year; null clears the goal.
+    target: int | None = Field(default=None, ge=1, le=500)
+
+
+@router.put("/goal", status_code=204)
+def set_goal(body: GoalIn, user: CurrentUser, session: Session = Depends(get_session)):
+    """Set this year's reading goal. Progress toward it is on the profile (community.py)."""
+    profile = session.get(UserProfile, user.id)
+    if profile is None:
+        # Readers who never saved their profile get one named as they appear elsewhere.
+        current = profile_out(session, user)
+        profile = UserProfile(user_id=user.id, name=current.name)
+    profile.reading_goal = body.target
+    profile.reading_goal_year = utcnow().year if body.target else None
+    session.add(profile)
+    session.commit()
 
 
 def compressed_photo(content: bytes) -> bytes:
