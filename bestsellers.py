@@ -89,7 +89,9 @@ def title_case(text: str) -> str:
     """NYT titles come in capitals ("THE WOMEN"); show them as "The Women". Split on spaces
     only, so "DON'T" becomes "Don't", not "Don'T"."""
     words = text.lower().split()
-    return " ".join(w if i and w in SMALL_WORDS else w[:1].upper() + w[1:] for i, w in enumerate(words))
+    last = len(words) - 1
+    # Small words stay lowercase, except as the first or last word ("Don't Let Him In").
+    return " ".join(w if 0 < i < last and w in SMALL_WORDS else w[:1].upper() + w[1:] for i, w in enumerate(words))
 
 
 def book_out(raw: dict) -> BestsellerOut:
