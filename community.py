@@ -70,7 +70,7 @@ MAX_PHOTOS = 4
 POLL_OPTIONS = (2, 4)
 MAX_POLL_OPTION = 80
 READING = (ReadingProgress.JUST_STARTED, ReadingProgress.HALFWAY, ReadingProgress.ALMOST_FINISHED)
-# Pinned posts per profile, as on TikTok: enough to feature a few, not enough to bury the rest.
+# Pinned posts per profile: enough to feature a few, not enough to bury the rest.
 MAX_PINNED = 3
 PROFILE_POSTS = 10
 
