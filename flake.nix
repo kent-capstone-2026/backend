@@ -51,6 +51,10 @@
           # claude-agent-acp honors CLAUDE_CODE_EXECUTABLE ahead of its bundled
           # binary; point it at the Nix-patched claude from packages above.
           CLAUDE_CODE_EXECUTABLE = "${pkgs.claude-code}/bin/claude";
+          # uv's own Python downloads are generic Linux binaries that NixOS cannot start, so
+          # uv is held to the Python from this shell.
+          UV_PYTHON_PREFERENCE = "only-system";
+          UV_PYTHON_DOWNLOADS = "never";
         };
       }
     );
