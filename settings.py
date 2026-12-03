@@ -49,7 +49,7 @@ def _flag(name: str) -> bool:
 @dataclass
 class Settings:
     # The local Postgres from compose.yaml unless told otherwise (see the README).
-    database_url: str = os.environ.get("DATABASE_URL", "postgresql://bettereads:bettereads@localhost:5433/bettereads")
+    database_url: str = os.environ.get("DATABASE_URL", "postgresql://bookbinding:bookbinding@localhost:5433/bookbinding")
     # Signs our own access tokens. Generate with: python -c "import secrets; print(secrets.token_urlsafe(48))"
     auth_secret: str = os.environ.get("AUTH_SECRET", "")
     access_token_minutes: int = int(os.environ.get("ACCESS_TOKEN_MINUTES", "15"))
@@ -69,7 +69,7 @@ class Settings:
     smtp_username: str = os.environ.get("SMTP_USERNAME", "")
     smtp_password: str = os.environ.get("SMTP_PASSWORD", "")
     smtp_starttls: bool = field(default_factory=lambda: os.environ.get("SMTP_STARTTLS", "true").strip().lower() not in {"0", "false", "no", "off"})
-    mail_from: str = os.environ.get("MAIL_FROM", "Bookbinding <no-reply@bettereads.app>")
+    mail_from: str = os.environ.get("MAIL_FROM", "Bookbinding <no-reply@example.com>")
     # Enables POST /auth/dev, a password-less sign-in for local development only.
     dev_login: bool = field(default_factory=lambda: _flag("AUTH_DEV_LOGIN"))
     # Amazon Associates tracking id (e.g. "bookbinding-20"), added to Amazon and Kindle buy links on

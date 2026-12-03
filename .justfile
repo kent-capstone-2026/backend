@@ -6,7 +6,7 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 # Everything started from here uses the local Postgres in compose.yaml, even when
 # .env.local (pulled from Vercel) names another database. A real DATABASE_URL in the
 # shell still wins.
-export DATABASE_URL := env("DATABASE_URL", "postgresql://bettereads:bettereads@localhost:5433/bettereads")
+export DATABASE_URL := env("DATABASE_URL", "postgresql://bookbinding:bookbinding@localhost:5433/bookbinding")
 
 
 # Where the API listens. Not 5000: macOS's AirPlay Receiver holds that port.
