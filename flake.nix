@@ -43,6 +43,7 @@
               # it via CLAUDE_CODE_EXECUTABLE below avoids the bundled binary entirely.
               pkgs.claude-code
               pkgs.just
+              pkgs.uv
               (pkgs.python3.withPackages (python-pkgs: [
                 ]))
             ]

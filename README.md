@@ -6,7 +6,14 @@ database (managed through Vercel) in production. Needs Python 3.10 or newer and 
 
 ## Setup
 
-From this folder, on Windows (PowerShell or cmd):
+With [just](https://just.systems) and [uv](https://docs.astral.sh/uv/), on any system:
+
+```
+just setup             # creates .venv and installs requirements-dev.txt
+```
+
+then copy `.env.example` to `.env` (the workspace's `just bootstrap` does both). Without
+them, from this folder, on Windows (PowerShell or cmd):
 
 ```
 python -m venv .venv
@@ -38,11 +45,12 @@ python -m fastapi dev main.py
 ```
 
 The API is at http://127.0.0.1:8000 and its docs are at http://127.0.0.1:8000/docs.
-Pass `--port 5000` (or whatever the app's `EXPO_PUBLIC_API_URL` says) if 8000 is taken.
+Pass `--port 5080` (or whatever the app's `EXPO_PUBLIC_API_URL` says) if 8000 is taken.
 It prints the database it is using when it starts.
 
-With [just](https://just.systems), `just fastapi` does all three on port 5000, and
-`just dev` also starts the scan worker.
+`just fastapi` does all three on port 5080 (set `API_PORT` for another; not 5000, which
+macOS's AirPlay Receiver holds), and `just dev` also starts the scan worker. The recipes run
+the tools from `.venv` through `uv run --no-project`, so nothing needs activating.
 
 ## Database
 
