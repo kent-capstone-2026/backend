@@ -15,7 +15,7 @@ port := env("API_PORT", "5080")
 # Create .venv and install the requirements into it. Safe to rerun; run it again after
 # requirements.txt changes.
 setup:
-    uv venv --allow-existing --python ">=3.10"
+    uv venv --allow-existing --python ">=3.10,<3.15"
     uv pip install -r requirements-dev.txt
 
 [parallel]
