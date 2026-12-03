@@ -15,6 +15,9 @@ each other are friends.
     GET    /community/following                  readers you follow
     GET    /community/friends                    readers you follow who follow you, with what they're reading
     PUT    /community/follows/{user_id}          follow; DELETE unfollows
+    GET    /community/profiles/{user_id|me}      a reader's profile: current book, goal, pinned and recent posts
+    GET    /community/profiles/{user_id}/posts   more of their posts (pinned ones excluded), newest first
+    PUT    /community/posts/{id}/pin             pin your post to the top of your profile; DELETE unpins
 
 Every signed-in reader can see every post; members-only posts come with groups. Readers are
 shown by their profile name, else their account name, never their email address, and search
@@ -26,7 +29,7 @@ without one: the post's id is a random UUID, so a photo's address can't be guess
 
 import logging
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
@@ -67,6 +70,9 @@ MAX_PHOTOS = 4
 POLL_OPTIONS = (2, 4)
 MAX_POLL_OPTION = 80
 READING = (ReadingProgress.JUST_STARTED, ReadingProgress.HALFWAY, ReadingProgress.ALMOST_FINISHED)
+# Pinned posts per profile: enough to feature a few, not enough to bury the rest.
+MAX_PINNED = 3
+PROFILE_POSTS = 10
 
 
 # --- Output shapes -----------------------------------------------------------------------------
@@ -150,6 +156,8 @@ class PostOut(BaseModel):
     # The newest comment, shown under the post.
     latest_comment: CommentPreview | None
     own: bool
+    # Pinned to the top of the author's profile.
+    pinned: bool
     created_at: datetime
 
 
@@ -301,6 +309,7 @@ def posts_out(session: Session, me: uuid.UUID, posts: list[Post]) -> list[PostOu
                 comments=comment_counts.get(post.id, 0),
                 latest_comment=CommentPreview(author=readers[comment.author_id].name, text=comment.text) if comment else None,
                 own=post.author_id == me,
+                pinned=post.pinned_at is not None,
                 created_at=post.created_at,
             )
         )
@@ -681,3 +690,141 @@ def unfollow(user_id: uuid.UUID, user: CurrentUser, session: Session = Depends(g
     session.exec(delete(Follow).where(Follow.follower_id == user.id, Follow.followee_id == other.id))
     session.commit()
     return reader_out(session, user.id, other)
+
+
+# --- Profiles ------------------------------------------------------------------------------------
+
+
+class GoalOut(BaseModel):
+    year: int
+    # Books they mean to finish this year; null when they haven't set a goal this year.
+    target: int | None
+    # Books finished this year so far.
+    finished: int
+
+
+class ReaderProfileOut(BaseModel):
+    reader: ReaderOut
+    bio: str
+    title: str
+    banner: str
+    is_me: bool
+    # The book they started most recently and haven't finished. Shown to the reader themselves,
+    # and to friends when the reader shares it (their profile setting), as on /friends.
+    reading: ReadingOut | None
+    goal: GoalOut
+    # Pinned first, most recently pinned on top; then the newest of the rest.
+    pinned: list[PostOut]
+    posts: list[PostOut]
+    post_count: int
+
+
+def current_book(session: Session, user_id: uuid.UUID) -> ReadingOut | None:
+    entry = session.exec(
+        select(BookshelfEntry)
+        .where(BookshelfEntry.owner_id == user_id, BookshelfEntry.reading_progress.in_(READING))
+        .order_by(BookshelfEntry.created_at.desc())
+        .limit(1)
+    ).first()
+    if entry is None:
+        return None
+    item = to_items(session, [entry])[0]
+    return ReadingOut(
+        book_name=item.book_name,
+        authors=item.authors,
+        cover_url=item.cover_url,
+        open_library_key=item.open_library_key,
+        reading_progress=item.reading_progress,
+        progress_percent=item.progress_percent,
+    )
+
+
+def goal_of(session: Session, user_id: uuid.UUID, profile: UserProfile | None) -> GoalOut:
+    year = utcnow().year
+    start = datetime(year, 1, 1, tzinfo=timezone.utc)
+    finished = session.exec(
+        select(func.count()).select_from(BookshelfEntry).where(
+            BookshelfEntry.owner_id == user_id,
+            BookshelfEntry.finished_at >= start,
+            BookshelfEntry.finished_at < start.replace(year=year + 1),
+        )
+    ).one()
+    target = profile.reading_goal if profile and profile.reading_goal_year == year else None
+    return GoalOut(year=year, target=target, finished=finished)
+
+
+def profile_posts(session: Session, user_id: uuid.UUID, before: uuid.UUID | None, limit: int):
+    stmt = select(Post).where(Post.author_id == user_id, Post.pinned_at.is_(None))
+    if before:
+        stmt = stmt.where(Post.id < before)
+    return list(session.exec(stmt.order_by(Post.id.desc()).limit(limit)).all())
+
+
+def reader_profile(session: Session, me: User, user: User) -> ReaderProfileOut:
+    profile = session.get(UserProfile, user.id)
+    reader = reader_out(session, me.id, user)
+    is_me = user.id == me.id
+    friends = reader.following and reader.follows_you
+    show_reading = is_me or (friends and bool(profile and profile.share_reading))
+    pinned = session.exec(select(Post).where(Post.author_id == user.id, Post.pinned_at.is_not(None)).order_by(Post.pinned_at.desc())).all()
+    recent = profile_posts(session, user.id, None, PROFILE_POSTS)
+    shown = posts_out(session, me.id, list(pinned) + recent)
+    return ReaderProfileOut(
+        reader=reader,
+        bio=profile.bio if profile else "",
+        title=profile.title if profile else "",
+        banner=profile.banner if profile else "#4A6530",
+        is_me=is_me,
+        reading=current_book(session, user.id) if show_reading else None,
+        goal=goal_of(session, user.id, profile),
+        pinned=shown[: len(pinned)],
+        posts=shown[len(pinned):],
+        post_count=session.exec(select(func.count()).select_from(Post).where(Post.author_id == user.id)).one(),
+    )
+
+
+@router.get("/profiles/me")
+def my_profile(user: CurrentUser, session: Session = Depends(get_session)) -> ReaderProfileOut:
+    return reader_profile(session, user, user)
+
+
+@router.get("/profiles/{user_id}")
+def profile_of(user_id: uuid.UUID, user: CurrentUser, session: Session = Depends(get_session)) -> ReaderProfileOut:
+    return reader_profile(session, user, get_user(session, user_id))
+
+
+@router.get("/profiles/{user_id}/posts")
+def posts_of(
+    user_id: uuid.UUID,
+    user: CurrentUser,
+    before: uuid.UUID | None = None,
+    limit: int = Query(FEED_PAGE, ge=1, le=50),
+    session: Session = Depends(get_session),
+) -> list[PostOut]:
+    """More of a reader's posts, newest first; pinned ones are on the profile already."""
+    other = get_user(session, user_id)
+    return posts_out(session, user.id, profile_posts(session, other.id, before, limit))
+
+
+@router.put("/posts/{post_id}/pin")
+def pin(post_id: uuid.UUID, user: CurrentUser, session: Session = Depends(get_session)) -> PostOut:
+    post = get_post(session, post_id)
+    if post.author_id != user.id:
+        raise HTTPException(403, "You can only pin your own posts")
+    if post.pinned_at is None:
+        pinned = session.exec(select(func.count()).select_from(Post).where(Post.author_id == user.id, Post.pinned_at.is_not(None))).one()
+        if pinned >= MAX_PINNED:
+            raise HTTPException(409, f"You can pin up to {MAX_PINNED} posts. Unpin one first.")
+        post.pinned_at = utcnow()
+        session.commit()
+    return post_out(session, user.id, post)
+
+
+@router.delete("/posts/{post_id}/pin")
+def unpin(post_id: uuid.UUID, user: CurrentUser, session: Session = Depends(get_session)) -> PostOut:
+    post = get_post(session, post_id)
+    if post.author_id != user.id:
+        raise HTTPException(403, "You can only pin your own posts")
+    post.pinned_at = None
+    session.commit()
+    return post_out(session, user.id, post)

@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime, timezone
 from enum import Enum
 
-from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Integer, LargeBinary, UniqueConstraint, text
+from sqlalchemy import JSON, CheckConstraint, Column, DateTime, Integer, LargeBinary, UniqueConstraint, event, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlmodel import Field, SQLModel
 
@@ -200,7 +200,21 @@ class BookshelfEntry(SQLModel, table=True):
     progress_percent: int | None = None
     progress_source: str | None = None
     progress_updated_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
+    # When it reached "done", for yearly reading goals. Kept by stamp_finished below, whichever
+    # way the progress changed (by hand, a scan, an Audible sync).
+    finished_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
     created_at: datetime = Field(default_factory=utcnow)
+
+
+@event.listens_for(BookshelfEntry, "before_insert")
+@event.listens_for(BookshelfEntry, "before_update")
+def stamp_finished(_mapper, _connection, entry: BookshelfEntry) -> None:
+    """Record when a book was finished; moving it back off "done" clears the date."""
+    if ReadingProgress(entry.reading_progress) == ReadingProgress.DONE:
+        if entry.finished_at is None:
+            entry.finished_at = utcnow()
+    else:
+        entry.finished_at = None
 
 
 class Scan(SQLModel, table=True):
@@ -335,6 +349,10 @@ class UserProfile(SQLModel, table=True):
     banner: str = "#4A6530"
     # Lets friends see the book this reader is on. Off unless they turn it on.
     share_reading: bool = Field(default=False, sa_column_kwargs={"server_default": text("false")})
+    # Books they mean to finish this year, and which year that was set for: a goal from last
+    # year doesn't carry over.
+    reading_goal: int | None = None
+    reading_goal_year: int | None = None
 
 
 class ProfilePhoto(SQLModel, table=True):
@@ -423,6 +441,8 @@ class Post(SQLModel, table=True):
     # One {"pathname", "width", "height"} per photo, in the Blob store (storage.py).
     photos: list[dict] = Field(default_factory=list, sa_column=Column(JSON))
     poll_options: list[str] = Field(default_factory=list, sa_column=Column(JSON))
+    # Set while the author has it pinned to the top of their profile (community.MAX_PINNED).
+    pinned_at: datetime | None = Field(default=None, sa_column=tz_datetime(nullable=True))
     created_at: datetime = Field(default_factory=utcnow, sa_column=tz_datetime())
 
 
