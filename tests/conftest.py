@@ -2,11 +2,11 @@ import os
 from pathlib import Path
 
 # database.py reads this when it is first imported, so set it before anything below.
-# Tests always use their own database (bettereads_test, in the same local Postgres as the
+# Tests always use their own database (bookbinding_test, in the same local Postgres as the
 # development one, created on first use) and never touch a real one, even when
 # DATABASE_URL is set.
 os.environ["DATABASE_URL"] = os.environ.get(
-    "TEST_DATABASE_URL", "postgresql://bettereads:bettereads@localhost:5433/bettereads_test"
+    "TEST_DATABASE_URL", "postgresql://bookbinding:bookbinding@localhost:5433/bookbinding_test"
 )
 os.environ["AUTH_SECRET"] = "test-secret-not-for-production-at-least-32-bytes-long"
 os.environ["AUTH_DEV_LOGIN"] = "false"

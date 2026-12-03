@@ -153,7 +153,7 @@ the app can be worked on before the providers are configured. Never set it in pr
 just test        # or: docker compose up -d --wait, then pytest
 ```
 
-Tests use their own `bettereads_test` database in the local Postgres (created on first use,
+Tests use their own `bookbinding_test` database in the local Postgres (created on first use,
 rebuilt from the migrations at the start of every run, emptied before every test) and never
 call Open Library, Google or Apple. Set `TEST_DATABASE_URL` to use another server.
 `tests/test_migrations.py` fails when `models.py` and the migrations disagree.
