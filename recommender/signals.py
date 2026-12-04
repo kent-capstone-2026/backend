@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import String, cast, literal, union_all
 from sqlmodel import Session, select
 
-from models import Book, BookshelfEntry, DismissedPick, Favourite, Post, ReadingProgress, Review
+from models import Book, BookshelfEntry, DismissedPick, Favorite, Post, ReadingProgress, Review
 from recommender.scoring import ENJOYS, PICKS_UP, STARS, Event
 
 # signal -> [(outcome, truth, weight)]. Listed weakest evidence first: when two signals speak
@@ -22,7 +22,7 @@ SIGNALS: dict[str, list[tuple[str, float, float]]] = {
     "not_for_me": [(PICKS_UP, 0.0, 1.0)],
     "on_shelf": [(PICKS_UP, 1.0, 1.0)],
     "finished": [(ENJOYS, 0.75, 0.5)],
-    "favourite": [(ENJOYS, 1.0, 1.0)],
+    "favorite": [(ENJOYS, 1.0, 1.0)],
     **{f"rated_{stars}": [(PICKS_UP, 1.0, 1.0), (ENJOYS, truth, 1.0)] for stars, truth in sorted(STARS.items())},
 }
 # From this much stated enjoyment up a book counts as one the reader loved (4-5 stars, or
@@ -49,9 +49,9 @@ def rows_for(session: Session, user_id: uuid.UUID) -> list[tuple[str, str | None
     return session.exec(
         union_all(
             shelf.where(BookshelfEntry.owner_id == user_id),
-            select(literal("favourite"), key, literal(""))
+            select(literal("favorite"), key, literal(""))
             .join(BookshelfEntry, BookshelfEntry.book_id == Book.id)
-            .join(Favourite, Favourite.entry_id == BookshelfEntry.id)
+            .join(Favorite, Favorite.entry_id == BookshelfEntry.id)
             .where(BookshelfEntry.owner_id == user_id),
             # Stars given in a community post about the book, then stars given on its page.
             select(literal("post"), key, cast(Post.rating, String)).join(Post, Post.book_id == Book.id).where(Post.author_id == user_id, Post.rating.is_not(None)),
@@ -73,8 +73,8 @@ def history_from(rows: list[tuple[str, str | None, str]]) -> History:
             signals.append((key, "on_shelf"))
             if value == ReadingProgress.DONE.name:
                 signals.append((key, "finished"))
-        elif source == "favourite":
-            signals.append((key, "favourite"))
+        elif source == "favorite":
+            signals.append((key, "favorite"))
         elif source in ("post", "review"):
             out.rated.add(key)
             signals.append((key, f"rated_{value}"))

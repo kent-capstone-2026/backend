@@ -361,7 +361,7 @@ class ProfilePhoto(SQLModel, table=True):
     jpeg: bytes = Field(sa_column=Column(LargeBinary, nullable=False))
 
 
-class Favourite(SQLModel, table=True):
+class Favorite(SQLModel, table=True):
     entry_id: int = Field(primary_key=True, foreign_key="bookshelfentry.id", ondelete="CASCADE")
 
 
