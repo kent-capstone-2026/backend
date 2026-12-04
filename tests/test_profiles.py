@@ -60,22 +60,22 @@ def test_photo_is_validated_and_replaced(client):
 
 
 # Pinning must neither move a shelf nor allow another account to change the entry.
-def test_favourites_preserve_shelves_and_ownership(client, session):
+def test_favorites_preserve_shelves_and_ownership(client, session):
     book = client.post("/library/custom", json={"book_name": "A Book", "author": "Ada"}).json()
     path = f"/library/{book['id']}"
-    pinned = client.patch(path, json={"favourite": True}).json()
-    assert pinned["favourite"] and pinned["reading_progress"] == "not_started"
-    assert client.patch(path, json={"reading_progress": "done"}).json()["favourite"]
-    assert client.get("/library").json()[0]["favourite"]
+    pinned = client.patch(path, json={"favorite": True}).json()
+    assert pinned["favorite"] and pinned["reading_progress"] == "not_started"
+    assert client.patch(path, json={"reading_progress": "done"}).json()["favorite"]
+    assert client.get("/library").json()[0]["favorite"]
     other = User(email="other@example.com")
     session.add(other)
     session.commit()
     auth = client.headers["Authorization"]
     client.headers["Authorization"] = f"Bearer {create_access_token(other.id)}"
-    assert client.patch(path, json={"favourite": False}).status_code == 404
+    assert client.patch(path, json={"favorite": False}).status_code == 404
     assert client.get("/library").json() == []
     client.headers["Authorization"] = auth
-    assert client.patch(path, json={"favourite": False}).json()["favourite"] is False
-    assert client.patch(path, json={"favourite": True}).status_code == 200
+    assert client.patch(path, json={"favorite": False}).json()["favorite"] is False
+    assert client.patch(path, json={"favorite": True}).status_code == 200
     assert client.delete(path).status_code == 204
     assert client.get("/library").json() == []

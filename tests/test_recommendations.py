@@ -8,7 +8,7 @@ from sqlalchemy import event
 from sqlmodel import func, select
 
 import database
-from models import Book, BookshelfEntry, BookVector, DismissedPick, Favourite, ReadingProgress, Review, TrainedModel
+from models import Book, BookshelfEntry, BookVector, DismissedPick, Favorite, ReadingProgress, Review, TrainedModel
 from recommender import scoring, signals, store
 from recommender.scoring import ENJOYS, PICKS_UP, Event
 from settings import settings
@@ -25,12 +25,12 @@ def books(tiny_model):
     return {n: book_id for n, book_id in enumerate(tiny_model.book_ids, 1)}
 
 
-def shelve(session, user, book_id, stage=ReadingProgress.NOT_STARTED, favourite=False, stars=None):
+def shelve(session, user, book_id, stage=ReadingProgress.NOT_STARTED, favorite=False, stars=None):
     entry = BookshelfEntry(owner_id=user.id, book_id=book_id, reading_progress=stage)
     session.add(entry)
     session.commit()
-    if favourite:
-        session.add(Favourite(entry_id=entry.id))
+    if favorite:
+        session.add(Favorite(entry_id=entry.id))
     if stars:
         session.add(Review(book_id=book_id, user_id=user.id, rating=stars))
     session.commit()
@@ -152,7 +152,7 @@ def test_a_very_long_shelf_is_cut_down_to_the_books_the_reader_loved_first(tiny_
 def test_stronger_evidence_wins_when_signals_overlap():
     history = signals.history_from([
         ("shelf", key(1), "DONE"),
-        ("favourite", key(1), ""),
+        ("favorite", key(1), ""),
         ("review", key(1), "2"),
         ("shelf", key(2), "NOT_STARTED"),
         ("dismissed", key(2), ""),
@@ -176,7 +176,7 @@ def test_every_star_rating_has_a_signal():
 
 
 def test_a_readers_history_is_read_from_the_database(session, user, books):
-    shelve(session, user, books[1], ReadingProgress.DONE, favourite=True)
+    shelve(session, user, books[1], ReadingProgress.DONE, favorite=True)
     shelve(session, user, books[2], stars=5)
     session.add(DismissedPick(user_id=user.id, book_id=books[3]))
     session.commit()
@@ -210,7 +210,7 @@ def test_a_long_shelf_the_model_does_not_know_is_reported_as_such(client, sessio
 
 def test_a_shelf_with_enough_books_gets_personal_picks(client, session, user, books, monkeypatch):
     monkeypatch.setattr(settings, "recommender_min_books", 2)
-    shelve(session, user, books[1], favourite=True)
+    shelve(session, user, books[1], favorite=True)
     shelve(session, user, books[2])
     body = client.get("/recommendations", params={"limit": 3}).json()
     assert body["mode"] == "personal" and len(body["picks"]) == 3
@@ -317,7 +317,7 @@ def test_picks_take_a_handful_of_statements(client, session, user, books, monkey
     """Every statement is a round trip to the hosted database, so the count must not grow with the shelf."""
     monkeypatch.setattr(settings, "recommender_min_books", 2)
     for n in (1, 2, 5, 6):
-        shelve(session, user, books[n], favourite=n == 1)
+        shelve(session, user, books[n], favorite=n == 1)
     statements: list[str] = []
 
     def record(_conn, _cursor, statement, _parameters, _context, _executemany):
