@@ -49,8 +49,7 @@ def delete_expired_searches(session: Session) -> None:
     """Remove searches nobody has repeated within CACHE_LIFETIME.
 
     Expired searches are already ignored by search(), so this only frees space.
-    Nothing calls it yet; once hosted, run it on a schedule (for example a
-    Cloudflare cron trigger).
+    The scan worker calls it in its hourly housekeeping (scans/service.run_maintenance).
     """
     session.exec(
         delete(SearchCache).where(

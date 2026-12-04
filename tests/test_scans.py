@@ -557,7 +557,7 @@ def test_confirming_a_full_shelf_takes_a_handful_of_statements(client, session, 
     assert body["added"] == 87
     assert count(session, BookshelfEntry) == 87 and count(session, Book) == 87 and count(session, Author) == 20
     # Postgres batches the inserts into a few multi-row statements (11 in total, measured on
-    # Neon), so count the lookups, which the old per-book code issued three of for every book.
+    # Neon), so count the lookups: adding one book at a time would issue three for every book.
     selects = [st for st in statements if st.lstrip().upper().startswith("SELECT")]
     assert len(selects) <= 10, f"{len(selects)} SELECTs: {selects[:8]}"
     # Reading the shelf back, and listing scans, must not cost a query per row either.
