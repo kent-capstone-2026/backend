@@ -29,7 +29,7 @@ class ScanCancelled(Exception):
 
 
 def as_utc(value: datetime) -> datetime:
-    """SQLite hands timestamps back naive; Postgres keeps the zone."""
+    """A timestamp that comes back without a zone was stored as UTC."""
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
@@ -322,8 +322,8 @@ def confirm_scan(session: Session, scan: Scan, item_ids: list[int] | None, add_u
     from their chosen candidate) and unmatched ones CustomBook rows when asked.
 
     Done in a handful of multi-row statements and one commit: with a hosted database every
-    statement is a network round trip, and the per-book version took close to a minute for
-    a full shelf."""
+    statement is a network round trip, and adding a full shelf one book at a time takes
+    close to a minute."""
     from books import import_books  # local import: books.py is also imported by main.py
 
     counts = {"added": 0, "already_owned": 0, "custom": 0, "skipped": 0}

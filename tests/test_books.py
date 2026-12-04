@@ -90,7 +90,7 @@ def test_searching_does_not_save_any_books(client, open_library, session):
     assert count(session, Book) == 0
 
 
-# Books can have several authors, and our first design silently dropped all but one.
+# Books can have several authors, and every one of them has to be kept.
 def test_saving_a_book_keeps_every_author(client, open_library, session):
     open_library.answers["Good Omens"] = [GOOD_OMENS]
     search(client, "Good Omens")
@@ -128,8 +128,8 @@ def test_saving_the_same_book_twice_stores_it_once(client, open_library, session
     assert count(session, Book) == 1
 
 
-# Nobody is logged in yet, so POST /books must only save books it returned itself,
-# or anyone could fill the shared table with junk.
+# POST /books must only save books a search returned, or anyone could fill the shared
+# table with junk.
 def test_a_book_that_was_not_in_the_search_cannot_be_saved(client, open_library, session):
     open_library.answers["Dune"] = [DUNE]
     search(client, "Dune")
@@ -139,8 +139,7 @@ def test_a_book_that_was_not_in_the_search_cannot_be_saved(client, open_library,
     assert count(session, Book) == 0
 
 
-# Some Open Library records have no author or cover, and the code used to crash on
-# them.
+# Some Open Library records have no author or cover; they must still be found and saved.
 def test_a_book_with_no_listed_author_can_be_searched_and_saved(
     client, open_library, session
 ):

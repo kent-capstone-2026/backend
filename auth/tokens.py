@@ -16,7 +16,7 @@ ALGORITHM = "HS256"
 
 
 def as_utc(value: datetime) -> datetime:
-    """SQLite hands timestamps back without a zone; they were stored as UTC."""
+    """A timestamp that comes back without a zone was stored as UTC."""
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
@@ -53,8 +53,8 @@ def user_id_from_access_token(token: str) -> uuid.UUID | None:
     try:
         return uuid.UUID(claims["sub"])
     except (TypeError, ValueError, AttributeError):
-        # Includes tokens from before user ids were UUIDs ("sub": "42"): the app gets a 401
-        # and swaps its refresh token for a new access token, so nobody is signed out.
+        # A subject that is not a UUID is refused like any other bad token: the app gets a
+        # 401 and swaps its refresh token for a new access token.
         return None
 
 

@@ -4,9 +4,10 @@
 
 It claims the oldest `queued` scan (select ... for update skip locked, so several workers
 can share the queue), runs it, and writes the result back; SCAN_WORKERS scans run at the
-same time in one process. Nothing about a running scan is persisted mid-way: when the
-worker stops or dies, the rows it was holding go back to `queued` and start over from the
-photo. A cancel is noticed at the next heartbeat, after the model round in flight."""
+same time in one process. When the worker stops or dies, the rows it was holding go back
+to `queued` and start over: from the photos, or from the model's answer if it had already
+arrived (the one thing kept mid-way). A cancel is noticed at the next heartbeat, after the
+model round in flight."""
 
 import asyncio
 import logging
@@ -80,7 +81,7 @@ def requeue(scan_id: str) -> None:
 def requeue_abandoned(only_stale: bool) -> int:
     """Scans left in `processing` by a worker that is gone. On startup every one of them
     (a previous run of this worker); while running, only those with a stale heartbeat
-    (another worker that died). They start over from the photo."""
+    (another worker that died). They start over, from the photos or from a saved model answer."""
     with Session(engine) as session:
         rows = session.exec(select(Scan).where(Scan.status == ScanStatus.PROCESSING.value)).all()
         cutoff = stale_before()

@@ -75,8 +75,8 @@ def test_user_ids_are_uuidv7(client, user):
     assert user.id.version == 7
 
 
-# Access tokens issued before user ids were UUIDs say "sub": "42". They are refused like
-# any other bad token, so the app falls back to its refresh token, which still works.
+# An access token whose subject is not a UUID ("sub": "42") is refused like any other bad
+# token, so the app falls back to its refresh token, which still works.
 def test_an_access_token_with_an_integer_user_id_is_refused(anon_client, google):
     first = sign_in_google(anon_client).json()
     now = utcnow()

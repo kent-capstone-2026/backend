@@ -12,8 +12,7 @@ def utcnow() -> datetime:
 
 
 def tz_datetime(nullable: bool = False) -> Column:
-    """A timezone-aware timestamp (timestamptz on Postgres). SQLite returns these naive;
-    `auth.tokens.as_utc` puts the zone back before comparing."""
+    """A timezone-aware timestamp (timestamptz on Postgres)."""
     return Column(DateTime(timezone=True), nullable=nullable)
 
 
@@ -50,7 +49,7 @@ class User(SQLModel, table=True):
 
     # A UUIDv7 made by Postgres 18's uuidv7() when the row is inserted: it can't be guessed
     # or counted like 1, 2, 3, and because it starts with the time, new rows still go at
-    # the end of the index. Like the old serial id, it is None until the row is flushed.
+    # the end of the index. It is None until the row is flushed.
     id: uuid.UUID | None = Field(default=None, primary_key=True, sa_column_kwargs={"server_default": text("uuidv7()")})
     email: str = Field(unique=True, index=True)
     # True once a provider has asserted the address belongs to this person.

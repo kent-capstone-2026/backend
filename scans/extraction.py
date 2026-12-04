@@ -1,8 +1,9 @@
 """Reads bookshelf photos with a vision model through OpenRouter's Responses API.
 
-One conversation per scan. The model is shown the photos and two tools: `crop`, which
+One conversation per scan. The model is shown the photos and three tools: `crop`, which
 returns an enlarged piece of a photo so it can take a second look at anything it cannot
-read, and `submit_books`, which it calls once with the finished list. The loop below runs
+read; `report_progress`, which sends one line about what it is doing to the waiting user;
+and `submit_books`, which it calls once with the finished list. The loop below runs
 the tools and resends the whole conversation each round, because the proxy keeps no
 state. There is deliberately no cap on rounds or crops: the model stops when it has read
 everything, and every round is reported through `on_round` so the cost can be watched.
